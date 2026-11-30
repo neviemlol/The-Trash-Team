@@ -66,7 +66,7 @@ def send_data():
                 for key,value in data.items():
                     
                     cursor.execute("""
-                    INSERT INTO locations (location_na,latitude,longitude)
+                    INSERT INTO locations (location_name,latitude,longitude)
                     VALUES (%s,%s,%s)
                     """,(value["location"],value["x"],value["y"])
                     )
