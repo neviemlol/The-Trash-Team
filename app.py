@@ -70,6 +70,8 @@ def send_data():
                     VALUES (%s,%s,%s)
                     RETURNING location_id
                     """,(value["location"],value["x"],value["y"])
+
+                    location_id = cursor.fetchone()[0]
                     )
                     cursor.execute("""
                     INSERT INTO bins (location_id,capacity,status)
