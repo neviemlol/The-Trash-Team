@@ -78,7 +78,7 @@ def send_data():
                     """,(location_id,value["fill_level"],value["full"])
                     )
                     cursor.execute("""
-                    INSERT INTO collections (collectior_id,collected_at,fill_before,fill_after)
+                    INSERT INTO collections (collector_id,collected_at,fill_before,fill_after)
                     VALUES (%s,%s,%s,%s)
                     """,(1,value["last_collection_time"],100,0)
                     )
