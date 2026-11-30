@@ -82,9 +82,9 @@ def send_data():
                     
                     database_bin_id = cursor.fetchone()[0]
                     cursor.execute("""
-                    INSERT INTO collections (collector_id,bin_id,collected_at,fill_before,fill_after,user_id)
-                    VALUES (%s,%s,%s,%s,%s,%s)
-                    """,(1,database_bin_id,value["last_collection_time"],100,0,)
+                    INSERT INTO collections (bin_id,collected_at,fill_before,fill_after,user_id)
+                    VALUES (%s,%s,%s,%s,%s)
+                    """,(database_bin_id,value["last_collection_time"],100,0,)
                     )
                 connection.commit()
             return jsonify({"success": True}), 201
