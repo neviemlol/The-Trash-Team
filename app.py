@@ -68,12 +68,13 @@ def send_data():
                     cursor.execute("""
                     INSERT INTO locations (location_name,latitude,longitude)
                     VALUES (%s,%s,%s)
+                    RETURNING location_id
                     """,(value["location"],value["x"],value["y"])
                     )
                     cursor.execute("""
-                    INSERT INTO bins (capacity,status)
-                    VALUES (%s,%s)
-                    """,(value["fill_level"],value["full"])
+                    INSERT INTO bins (location_id,capacity,status)
+                    VALUES (%s,%s,%s)
+                    """,(location_id,value["fill_level"],value["full"])
                     )
                     cursor.execute("""
                     INSERT INTO collections (collectior_id,collected_at,fill_before,fill_after)
