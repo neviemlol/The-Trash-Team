@@ -1,14 +1,15 @@
 import random
 import time
+import requests
 
 
-update_interval = 1 #amout of second needed for next iteration
+update_interval = 5 #amout of second needed for next iteration
 avg_bin_increase = 20 # the average amount of waste that is slighty randomized afterwards
 bin_count = 5 # amount of bins generated
 simulation = True # controlling variable telling if the loop shoud continue
 bins = {}
 locations = ["city_center","densly_populated","suburbs","outskirts"]
-
+iterations = 2
 day_effect_dict = {
     0:1,
     1:1,
@@ -20,14 +21,17 @@ day_effect_dict = {
     }
 
 location_intensity = {
-    "city_center":7,
-    "densly_populated":5,
-    "suburbs":3,
+    "city_center":10,
+    "densly_populated":7,
+    "suburbs":4,
     "outskirts":1
     }
 
 day_counter = 0
-
+week = 1
+date = {"week":week,
+        "day":day_counter
+    }
 fullness_state = {
     0:"empty",
     1:"good",    
@@ -46,8 +50,9 @@ def create_bins(): # function to create all the bins
         dumpster["y"] = random.randint(-50,50)
         dumpster["location"] = assign_location()
         dumpster["last_collection"] = ""
+        dumpster["last_collection_time"] = ""
         bins[bin_ + 1] = dumpster
-
+    bins["date"] = date 
 
     
 def waste_change(unit): # this function creates the randomized amount of waste added every day
@@ -63,50 +68,67 @@ def assign_location(): # picks a random location from the list of locations
     return random.choice(locations)        
 
 def update_bins():
-    for unit in bins.values():
-
-        if unit["fill_level"] < 100:
-            unit["fill_level"] += waste_change(unit)
-            
-            if unit["fill_level"] > 100:
-                unit["fill_level"] = 100
-
-            for x in fullness_state.keys():
-                index = list(fullness_state.keys()).index(x)
-
-                if x == unit["fill_level"]:
-                    unit["full"] = list(fullness_state.values())[index]
-                    break
-                    
-                if x < unit["fill_level"]:
-                    continue
-                    
-                unit["full"] = list(fullness_state.values())[index-1]
-                break
-
-        elif unit["fill_level"] == 100:
-            unit["fill_level"] = 0
-            unit["full"] = fullness_state.get(0)
-            unit["last_collection"] = days[day_counter]
-        else:
+    
+    for key, unit in bins.items():
+        if key == "date":
             continue
+        else:
+            if unit["fill_level"] < 100:
+                unit["fill_level"] += waste_change(unit)
+                    
+                if unit["fill_level"] > 100:
+                        unit["fill_level"] = 100
+
+                for x in fullness_state.keys():
+                    index = list(fullness_state.keys()).index(x)
+
+                    if x == unit["fill_level"]:
+                        unit["full"] = list(fullness_state.values())[index]
+                        break
+                            
+                    if x < unit["fill_level"]:
+                        continue
+                            
+                    unit["full"] = list(fullness_state.values())[index-1]
+                    break
+
+            elif unit["fill_level"] == 100:
+                    hour = random.randint(8,17)
+                    minute = random.randint(0,59)
+                    unit["fill_level"] = 0
+                    unit["full"] = fullness_state.get(0)
+                    unit["last_collection"] = bins["date"].copy()
+                    unit["last_collection_time"] = hour,minute
+            else:
+                continue
 
 
         
 def loop():
     global day_counter
-    #while simulation:
-    for i in range(7):
+    global week
+    
+    for i in range(iterations):
         update_bins()
         print("xxxxxxxxx")
         print_dict()
-        if day_counter < 7:
-            day_counter += 1
-        else:
-            day_counter -= 7
-        
+        day_counter += 1
+
+        if day_counter >= 7:
+            day_counter = 0
+            week += 1
+        date["week"] = week
+        date["day"] = day_counter
         
         time.sleep(update_interval)
+
+        requests.post(
+            "http://10.61.1.89:5000/api/send",
+            json=bins
+        )
+
+      
+        
         
 
 def print_dict():
