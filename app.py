@@ -54,6 +54,7 @@ def db_test():
 def send_data():
     connection = None
     data = request.get_json()
+    print("data",data)
     if not isinstance(data, dict):
         return jsonify({
             "succes": False,
@@ -64,7 +65,7 @@ def send_data():
             connection = get_db_connection()
             with connection.cursor() as cursor:
                 for key,value in data.items():
-                    
+                    print(value)
                     cursor.execute("""
                     INSERT INTO locations (location_name,latitude,longitude)
                     VALUES (%s,%s,%s)
