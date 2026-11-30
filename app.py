@@ -75,12 +75,14 @@ def send_data():
                     cursor.execute("""
                     INSERT INTO bins1 (location_id,capacity,status)
                     VALUES (%s,%s,%s)
+                    RETURNING bin_id
                     """,(location_id,value["fill_level"],value["full"])
                     )
+                    bin_id = cursor.fetchone()[0]
                     cursor.execute("""
                     INSERT INTO collections (collector_id,collected_at,fill_before,fill_after)
                     VALUES (%s,%s,%s,%s)
-                    """,(1,value["last_collection_time"],100,0)
+                    """,(1,bin_id,value["last_collection_time"],100,0)
                     )
                 connection.commit()
             return jsonify({"success": True}), 201
