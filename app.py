@@ -53,41 +53,49 @@ def db_test():
 @app.route("/api/send",methods = ["POST"])
 def send_data():
     connection = None
-
-    try:
-        connection = get_db_connection()
-        with connection.cursor() as cursor:
-            cursor.execute("""
-            INSERT INTO test (test_text,test_number)
-            VALUES (%s,%s)
-            """,("hello",1)
-            )
-        connection.commit()
-        return jsonify({"success": True}), 201
-    except Exception:
-        app.logger.exception("Insert into bins failed")
-        if connection is not None:
-            connection.rollback()
-        return jsonify({
-                "success": False,
-                "message": "Database insert failed. Check the Flask terminal."
-            }), 500
-    finally:
-        if connection is not None:
-            connection.close()
-    
-"""   
     data = request.get_json()
     if not isinstance(data, dict):
-
         return jsonify({
             "succes": False,
             "message":"invalid request data"
             }),400
-"""   
-    
-
+    else:
+        try:
+            connection = get_db_connection()
+            with connection.cursor() as cursor:
+                for key,value in data.items():
+                    
+                    cursor.execute("""
+                    INSERT INTO locations (location_na,latitude,longitude)
+                    VALUES (%s,%s,%s)
+                    """,(value["location"],value["x"],value["y"])
+                    )
+                    cursos.execute("""
+                    INSERT INTO bins (capacity,status)
+                    VALUES (%s,%s)
+                    """,(value["fill_level"],value["full"])
+                    )
+                    cursor.execute("""
+                    INSERT INTO collections (collectior_id,collected_at,fill_before,fill_after)
+                    VALUES (%s,%s,%s,%s)
+                    """,(1,values["last_collection_time"],100,0)
+                    )
+                connection.commit()
+            return jsonify({"success": True}), 201
+        
+        except Exception:
+            app.logger.exception("Insert into bins failed")
+            if connection is not None:
+                connection.rollback()
+            return jsonify({
+                    "success": False,
+                    "message": "Database insert failed. Check the Flask terminal."
+                }), 500
+        finally:
+            if connection is not None:
+                connection.close()
+      }),400
+   
     
 if __name__ == "__main__":
     app.run(host = "0.0.0.0",port = "5000", debug=False)
-
