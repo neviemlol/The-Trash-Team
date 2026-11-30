@@ -58,7 +58,7 @@ def send_data():
         return jsonify({
             "succes": False,
             "message":"invalid request data"
-            }),400
+            }), 400
     else:
         try:
             connection = get_db_connection()
