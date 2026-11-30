@@ -80,7 +80,7 @@ def send_data():
                     cursor.execute("""
                     INSERT INTO collections (collectior_id,collected_at,fill_before,fill_after)
                     VALUES (%s,%s,%s,%s)
-                    """,(1,values["last_collection_time"],100,0)
+                    """,(1,value["last_collection_time"],100,0)
                     )
                 connection.commit()
             return jsonify({"success": True}), 201
