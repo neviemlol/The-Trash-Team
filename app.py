@@ -73,7 +73,7 @@ def send_data():
                     )
                     location_id = cursor.fetchone()[0]
                     cursor.execute("""
-                    INSERT INTO bins (location_id,capacity,status)
+                    INSERT INTO bins1 (location_id,capacity,status)
                     VALUES (%s,%s,%s)
                     """,(location_id,value["fill_level"],value["full"])
                     )
