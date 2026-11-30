@@ -71,13 +71,15 @@ def send_data():
                     RETURNING location_id
                     """,(value["location"],value["x"],value["y"])
                     )
+                    
                     location_id = cursor.fetchone()[0]
                     cursor.execute("""
-                    INSERT INTO bins1 (location_id,capacity,status)
+                    INSERT INTO bins (location_id,capacity,status)
                     VALUES (%s,%s,%s)
                     RETURNING bin_id
                     """,(location_id,value["fill_level"],value["full"])
                     )
+                    
                     database_bin_id = cursor.fetchone()[0]
                     cursor.execute("""
                     INSERT INTO collections (collector_id,bin_id,collected_at,fill_before,fill_after)
