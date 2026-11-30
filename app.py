@@ -70,7 +70,7 @@ def send_data():
                     VALUES (%s,%s,%s)
                     """,(value["location"],value["x"],value["y"])
                     )
-                    cursos.execute("""
+                    cursor.execute("""
                     INSERT INTO bins (capacity,status)
                     VALUES (%s,%s)
                     """,(value["fill_level"],value["full"])
