@@ -70,13 +70,13 @@ def send_data():
                     
                     if key == "date":
                         continue
-                    simulator_bin_id = int(key)
+                    simulated_bin_id = int(key)
                     # checks if bin_id is already generated
                     cursor.execute(""" 
                     SELECT bin_id
                     FROM bins
-                    WHERE simulator_bin_id = %s
-                """, (simulator_bin_id,)
+                    WHERE simulated_bin_id = %s
+                """, (simulated_bin_id,)
                     )
                     existing_bin = cursor.fetchone()
 
@@ -91,10 +91,10 @@ def send_data():
                         
                         location_id = cursor.fetchone()[0]
                         cursor.execute("""
-                        INSERT INTO bins (simulator_bin_id,location_id,capacity,status)
+                        INSERT INTO bins (simulated_bin_id,location_id,capacity,status)
                         VALUES (%s,%s,%s,%s)
                         RETURNING bin_id
-                        """,(simulator_bin_id,location_id,value["fill_level"],value["full"])
+                        """,(simulated_bin_id,location_id,value["fill_level"],value["full"])
                         )
                         
                         database_bin_id = cursor.fetchone()[0]
