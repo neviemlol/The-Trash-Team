@@ -62,33 +62,61 @@ def send_data():
             }), 400
     else:
         try:
+            
             connection = get_db_connection()
             with connection.cursor() as cursor:
+                
                 for key,value in data.items():
+                    
                     if key == "date":
                         continue
-                    
-                    cursor.execute("""
-                    INSERT INTO locations (location_name,latitude,longitude)
-                    VALUES (%s,%s,%s)
-                    RETURNING location_id
-                    """,(value["location"],value["x"],value["y"])
+                    simulator_bin_id = int(key)
+                    # checks if bin_id is already generated
+                    cursor.execute(""" 
+                    SELECT bin_id
+                    FROM bins
+                    WHERE simulator_bin_id = %s
+                """, (simulator_bin_id,)
                     )
-                    
-                    location_id = cursor.fetchone()[0]
-                    cursor.execute("""
-                    INSERT INTO bins (location_id,capacity,status)
-                    VALUES (%s,%s,%s)
-                    RETURNING bin_id
-                    """,(location_id,value["fill_level"],value["full"])
-                    )
-                    
-                    database_bin_id = cursor.fetchone()[0]
-                    cursor.execute("""
-                    INSERT INTO collections (bin_id,collected_at,fill_before,fill_after)
-                    VALUES (%s,%s,%s,%s)
-                    """,(database_bin_id,value["last_collection_time"],100,0)
-                    )
+                    existing_bin = cursor.fetchone()
+
+                    if existing_bin is None:
+
+                        cursor.execute("""
+                        INSERT INTO locations (location_name,latitude,longitude)
+                        VALUES (%s,%s,%s)
+                        RETURNING location_id
+                        """,(value["location"],value["x"],value["y"])
+                        )
+                        
+                        location_id = cursor.fetchone()[0]
+                        cursor.execute("""
+                        INSERT INTO bins (simulator_bin_id,location_id,capacity,status)
+                        VALUES (%s,%s,%s,%s)
+                        RETURNING bin_id
+                        """,(simulator_bin_id,location_id,value["fill_level"],value["full"])
+                        )
+                        
+                        database_bin_id = cursor.fetchone()[0]
+                        cursor.execute("""
+                        INSERT INTO collections (bin_id,collected_at,fill_before,fill_after)
+                        VALUES (%s,%s,%s,%s)
+                        """,(database_bin_id,value["last_collection_time"],100,0)
+                        )
+                    else:
+                        database_bin_id = existing_bin[0]
+                        
+                        cursor.execute("""
+                        UPDATE bins
+                        SET capacity = %s,
+                        status = %s
+                        WHERE bin_id = %s
+                    """, (
+                        value["fill_level"],
+                        value["full"],
+                        database_bin_id
+                    ))
+
                 connection.commit()
             return jsonify({"success": True}), 201
         
