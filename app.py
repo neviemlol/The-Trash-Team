@@ -1,6 +1,6 @@
 from flask import Flask, jsonify, request
 from db import get_db_connection
-
+from psycopg2.extras import RealDictCursor
 
 app = Flask(__name__)
 
