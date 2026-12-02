@@ -71,7 +71,7 @@ def send_data():
                     
                     if key == "date":
                         continue
-                    simulator_bin_id = int(key)
+                    simulated_bin_id = int(key)
                     # checks if bin_id is already generated
                     cursor.execute(""" 
                     SELECT bin_id
