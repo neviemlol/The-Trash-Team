@@ -3,13 +3,13 @@ import time
 import requests
 
 
-update_interval = 5 #amout of second needed for next iteration
+update_interval = 29 #amout of second needed for next iteration
 avg_bin_increase = 20 # the average amount of waste that is slighty randomized afterwards
-bin_count = 5 # amount of bins generated
+bin_count = 7 # amount of bins generated
 simulation = True # controlling variable telling if the loop shoud continue
 bins = {}
 locations = ["city_center","densly_populated","suburbs","outskirts"]
-iterations = 2
+iterations = 6
 day_effect_dict = {
     0:1,
     1:1,
@@ -51,6 +51,7 @@ def create_bins(): # function to create all the bins
         dumpster["location"] = assign_location()
         dumpster["last_collection"] = ""
         dumpster["last_collection_time"] = ""
+        dumpster["status"] = 1 if random.randint(0,100) > 0 else 0
         bins[bin_ + 1] = dumpster
     bins["date"] = date 
 
@@ -71,6 +72,8 @@ def update_bins():
     
     for key, unit in bins.items():
         if key == "date":
+            continue
+        elif unit["status"] == 0:
             continue
         else:
             if unit["fill_level"] < 100:
