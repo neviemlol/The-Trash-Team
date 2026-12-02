@@ -1,0 +1,584 @@
+# Local demo only; defaults to loopback port 5180.
+PORT=5180
+# Optional integration boundary. Leave unset until a sensor adapter is agreed.
+# BINWISE_INGEST_TOKEN=replace-with-a-long-random-secret
+
+.env
+.local/
+node_modules/
+test-results/
+/.figma/entity_refs.json
+
+export async function requestData(path, body, csrfToken) {
+  if (document.querySelector('meta[name="binwise-runtime"]')?.content === 'preview') {
+    const { previewRequest } = await import('./preview-api.js');
+    return previewRequest(path, body);
+  }
+
+  const response = await fetch(path, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? {} : {
+      'Content-Type': 'application/json',
+      'X-Binwise-Token': csrfToken
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(10000)
+  });
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error('The backend returned an unreadable response.');
+  }
+  if (!response.ok) throw new Error(data.error || 'Request failed.');
+  return data;
+}
+
+import {renderMap} from './maps.js';
+import {requestData} from './api-client.js';
+
+const $=s=>document.querySelector(s);
+const labels={ready:'Pickup ready',monitoring:'Monitoring',stale:'Stale reading',missing:'No reading',assigned:'In collection',collected:'Collected'};
+const state={data:null,selected:new Set(),view:'overview',query:'',filter:'all',busy:false,online:false};
+const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const relative=iso=>{if(!iso)return 'No reading yet';const m=Math.max(0,Math.floor((Date.now()-Date.parse(iso))/60000));return m<1?'Just now':m<60?`${m} min ago`:m<1440?`${Math.floor(m/60)} hr ago`:`${Math.floor(m/1440)} day${m>=2880?'s':''} ago`;};
+const absolute=iso=>iso?new Date(iso).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'Never received';
+function currentStatus(b){if(!b.observedAt||b.fill===null)return 'missing';if(Date.now()-Date.parse(b.observedAt)>state.data.staleAfterMinutes*60000)return 'stale';return b.collection==='assigned'?'assigned':b.collection==='collected'?'collected':b.fill>=state.data.threshold?'ready':'monitoring';}
+const badge=b=>`<span class="badge ${b.status}">${labels[b.status]}</span>`;
+const viewCopy = {
+  overview: ['A cleaner neighborhood, in view.', 'Know what needs collecting. Keep the rest moving.'],
+  directory: ['Every bin. One clear view.', 'Explore the pilot inventory and inspect the latest known reading.'],
+  queue: ['Collect where it counts.', 'Select fresh, pickup-ready bins and assign a demo crew.'],
+  health: ['Keep the signals reliable.', 'Investigate missing and stale readings before making collection decisions.']
+};
+
+function navigate(view, filter = 'all') {
+  if (!Object.hasOwn(viewCopy, view)) return;
+  state.view = view;
+  state.filter = filter;
+  state.query = '';
+  $('#status-filter').value = filter;
+  $('#search').value = '';
+  document.querySelectorAll('.nav[data-view]').forEach(button => {
+    const active = button.dataset.view === view;
+    button.classList.toggle('active', active);
+    if (active) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  });
+  $('#page-title').textContent = viewCopy[view][0];
+  $('#page-subtitle').textContent = viewCopy[view][1];
+  render();
+}
+
+function renderViewPanel() {
+  const panel = $('#view-panel');
+  panel.hidden = !['queue', 'health'].includes(state.view);
+  if (panel.hidden) return;
+  if (state.view === 'queue') {
+    const ready = state.data.bins.filter(bin => bin.status === 'ready');
+    panel.innerHTML = `
+      <h2 id="view-panel-heading">Plan a collection</h2>
+      <p>${ready.length} bin${ready.length === 1 ? '' : 's'} ready for pickup. Select individual bins below or review all eligible bins together. Open a dispatch to review its crew and collection progress.</p>
+      <div class="view-actions">
+        <button class="button primary" data-select-ready ${!ready.length || !state.online ? 'disabled' : ''}>Review pickup-ready bins</button>
+        <button class="button secondary" data-review-selection ${!state.selected.size || !state.online ? 'disabled' : ''}>Review selection (${state.selected.size})</button>
+        <button class="button secondary" data-view="directory" data-filter="assigned">View bins in collection</button>
+      </div>`;
+    return;
+  }
+  const stale = state.data.bins.filter(bin => bin.status === 'stale').length;
+  const missing = state.data.bins.filter(bin => bin.status === 'missing').length;
+  panel.innerHTML = `
+    <h2 id="view-panel-heading">Inspect sensor readings</h2>
+    <p>${stale} stale reading${stale === 1 ? '' : 's'} and ${missing} bin${missing === 1 ? '' : 's'} without a reading. Open a bin below for its timestamp, identity and recommended checks.</p>
+    <div class="view-actions">
+      <button class="button secondary" data-health-filter="all" aria-pressed="${state.filter === 'all'}">All issues (${stale + missing})</button>
+      <button class="button secondary" data-health-filter="stale" aria-pressed="${state.filter === 'stale'}">Stale readings (${stale})</button>
+      <button class="button secondary" data-health-filter="missing" aria-pressed="${state.filter === 'missing'}">Missing readings (${missing})</button>
+    </div>`;
+}
+
+function selectReadyBins() {
+  if (!state.data || !state.online) return;
+  render();
+  state.data.bins.filter(bin => bin.status === 'ready').forEach(bin => state.selected.add(bin.id));
+  render();
+  openDispatch();
+}
+
+function showDispatch(id) {
+  const dispatch = state.data?.dispatches.find(item => item.id === id);
+  if (!dispatch) return;
+  const bins = dispatch.binIds.map(binId => state.data.bins.find(bin => bin.id === binId)).filter(Boolean);
+  $('#completion-error').textContent = '';
+  $('#dispatch-detail-content').innerHTML = `
+    <p class="eyebrow">${esc(dispatch.id)}</p>
+    <h2 id="dispatch-detail-title">${esc(dispatch.crew)}</h2>
+    <span class="badge ${dispatch.status === 'assigned' ? 'assigned' : 'collected'}">${dispatch.status === 'assigned' ? 'In collection' : 'Completed'}</span>
+    <p class="muted">Assigned ${esc(absolute(dispatch.createdAt))}</p>
+    ${dispatch.completedAt ? `<p class="muted">Completed ${esc(absolute(dispatch.completedAt))}</p>` : ''}
+    <ul class="dialog-bin-list">${bins.map(bin => `<li><button class="bin-name" data-dispatch-bin="${bin.id}">${esc(bin.location)}</button><small>${bin.id} · ${bin.fill === null ? 'No reading' : bin.fill + '% last known fill'}</small></li>`).join('')}</ul>
+    ${dispatch.status === 'assigned' ? `
+      <p class="dispatch-review-note">Confirm collection after the crew has emptied these ${bins.length === 1 ? 'bin' : 'bins'}. The last sensor value stays visible until a newer reading arrives.</p>
+      <button class="button primary wide completion-action" data-confirm-complete="${esc(id)}" ${!state.online ? 'disabled' : ''}>Confirm demo collection</button>` : '<p class="dispatch-review-note">Collection has been recorded for these bins.</p>'}`;
+  $('#dispatch-detail-dialog').showModal();
+}
+
+async function completeDispatch(button) {
+  if (!state.online || button.disabled) return;
+  button.disabled = true;
+  $('#completion-error').textContent = '';
+  try {
+    accept(await request(`/api/dispatches/${button.dataset.confirmComplete}/complete`, {}));
+    $('#dispatch-detail-dialog').close();
+    toast('Demo collection recorded. Sensor fill values have been preserved.');
+  } catch (error) {
+    $('#completion-error').textContent = error.message;
+    button.disabled = false;
+  }
+}
+function toast(message){$('#toast').textContent=message;$('#toast').hidden=false;clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').hidden=true,4500);}
+async function request(path,body){return requestData(path,body,state.data?.csrfToken);}
+function accept(data){state.data=data;state.online=true;$('#error').hidden=true;document.body.classList.remove('error-mode');$('#loading').hidden=true;$('#dashboard').hidden=false;$('#crew').replaceChildren(...data.crews.map(c=>new Option(c,c)));render();}
+async function load(announce=false){if(state.busy)return;state.busy=true;$('#refresh').disabled=true;try{accept(await request('/api/bootstrap'));$('#fetched-at').textContent='Workspace refreshed '+new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});if(announce)toast('Workspace refreshed. Original reading timestamps retained.');}catch(error){state.online=false;$('#loading').hidden=true;$('#error').hidden=false;$('#error').textContent=`Could not reach the local backend. ${error.message} Use Refresh readings to retry. ${state.data?'Previously loaded data is shown; collection actions are disabled.':''}`;document.body.classList.add('error-mode');render();$('#selection-bar').hidden=true;}finally{state.busy=false;$('#refresh').disabled=false;}}
+function filteredBins(){return state.data.bins.filter(b=>{
+  const viewMatch=state.view==='queue'?b.status==='ready':state.view==='health'?['stale','missing'].includes(b.status):true;
+  const filterMatch=state.filter==='all'||(state.filter==='attention'?['stale','missing'].includes(b.status):b.status===state.filter);
+  return viewMatch&&filterMatch&&`${b.id} ${b.location} ${b.wasteType}`.toLowerCase().includes(state.query.toLowerCase());
+});}
+function render(){if(!state.data)return;for(const b of state.data.bins)b.status=currentStatus(b);for(const id of state.selected)if(!state.data.bins.some(b=>b.id===id&&b.status==='ready'))state.selected.delete(id);
+  const bins=state.data.bins,ready=bins.filter(b=>b.status==='ready').sort((a,b)=>b.fill-a.fill),attention=bins.filter(b=>['stale','missing'].includes(b.status));
+  const metrics=[[bins.length,'Bins in pilot','Strijp · Eindhoven','▦'],[ready.length,'Ready for pickup','At or above 80% full','↗'],[attention.length,'Need attention',`${bins.filter(b=>b.status==='stale').length} stale · ${bins.filter(b=>b.status==='missing').length} no reading`,'⌁'],[bins.filter(b=>b.collection==='assigned').length,'In collection','Demo crew assignment','→']];
+  const metricViews = [['directory', 'all'], ['queue', 'all'], ['health', 'all'], ['directory', 'assigned']];
+  $('#metrics').innerHTML=metrics.map(([value,label,caption,icon], index)=>`<button class="metric metric-button" data-view="${metricViews[index][0]}" data-filter="${metricViews[index][1]}" aria-label="${label}: ${value}. Open ${label.toLowerCase()}."><span class="metric-label">${label}</span><span class="metric-value" style="display:block">${value}<span aria-hidden="true">${icon}</span></span><span class="metric-caption">${caption}</span></button>`).join('');
+  renderMap(bins,showDetail);$('#queue-count').textContent=ready.length;
+  $('#pickup-list').innerHTML=ready.slice(0,3).map(b=>`<button class="pickup-item" data-detail="${b.id}"><span><strong>${esc(b.location)}</strong><small>${b.id} · ${relative(b.observedAt)}</small></span><b>${b.fill}%</b></button>`).join('')||'<p class="empty">No pickup-ready bins.<br>Fresh readings above 80% appear here.</p>';
+  $('#select-ready').disabled=!ready.length||!state.online;
+  const visible=filteredBins();$('#bin-rows').innerHTML=visible.map(b=>`<tr><td class="check-cell"><input type="checkbox" aria-label="Select ${b.id} for dispatch" data-select="${b.id}" ${state.selected.has(b.id)?'checked':''} ${b.status!=='ready'?'disabled':''} title="${b.status==='ready'?'Select for demo dispatch':'Only fresh, pickup-ready bins can be selected'}"></td><td><button class="bin-name" data-detail="${b.id}">${esc(b.location)}</button><span class="bin-id">${b.id} · ${esc(b.wasteType)}</span></td><td class="fill-cell"><div class="fill-top"><strong>${b.fill===null?'—':b.fill+'%'}</strong></div><div class="fill-track ${b.status}" aria-hidden="true"><span style="width:${b.fill||0}%"></span></div></td><td class="reading" title="${esc(absolute(b.observedAt))}">${relative(b.observedAt)}<small>${b.status==='stale'?'Last known value · not current':b.status==='collected'?'Pre-collection reading':b.source==='demo'?'Demo sensor reading':'Sensor test reading'}</small></td><td>${badge(b)}</td><td><button class="details-link" data-detail="${b.id}" aria-label="View ${b.id} details">↗</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No bins match this view. Try another search or status.</td></tr>';
+  $('#result-count').textContent=`Showing ${visible.length} of ${bins.length} bins`;
+  $('#overview-grid').hidden=state.view!=='overview';$('#dispatch-section').hidden=!['overview','queue'].includes(state.view);
+  $('#directory-heading').textContent=state.view==='queue'?'Pickup-ready bins':state.view==='health'?'Readings needing attention':'Bin directory';
+  $('#directory-eyebrow').textContent=state.view==='health'?'Inspect before dispatching':'Your neighborhood · demo inventory';
+  $('#dispatch-list').innerHTML=[...state.data.dispatches].reverse().map(d=>`<div class="dispatch-row"><div class="dispatch-info"><strong>${esc(d.crew)} · ${d.binIds.length} bin${d.binIds.length===1?'':'s'}</strong><small>${esc(d.id)} · ${esc(d.binIds.join(', '))}</small><small>${d.status==='completed'?'Completed':'Assigned'} ${esc(absolute(d.completedAt||d.createdAt))}</small></div><span class="badge ${d.status==='assigned'?'assigned':'collected'}">${d.status==='assigned'?'In collection':'Completed'}</span><button class="button secondary" data-dispatch="${esc(d.id)}">View dispatch</button>${d.status==='assigned'?`<button class="button secondary" data-complete="${esc(d.id)}">Mark demo collected</button>`:''}</div>`).join('')||'<p class="empty">No demo dispatches yet.</p>';
+  renderViewPanel();
+  selectionBar();
+}
+function selectionBar(){
+  $('#selected-count').textContent=state.selected.size;
+  $('#selection-bar').hidden=!state.selected.size||!state.online;
+  const review = document.querySelector('[data-review-selection]');
+  if (review) {
+    review.textContent = `Review selection (${state.selected.size})`;
+    review.disabled = !state.selected.size || !state.online;
+  }
+}
+function showDetail(id){const b=state.data?.bins.find(b=>b.id===id);if(!b)return;b.status=currentStatus(b);$('#detail-content').innerHTML=`<p class="eyebrow">${b.id} · Demo bin</p><h2 id="detail-title">${esc(b.location)}</h2>${badge(b)}<dl class="detail-grid"><div><dt>Last known fill</dt><dd>${b.fill===null?'No reading':b.fill+'%'}</dd></div><div><dt>Waste stream</dt><dd>${esc(b.wasteType)}</dd></div><div><dt>Reading received</dt><dd>${esc(absolute(b.observedAt))}</dd></div><div><dt>Collection state</dt><dd>${esc(b.collection==='none'?'Unassigned':b.collection)}</dd></div><div><dt>Illustrative coordinates</dt><dd>${b.lat.toFixed(5)}, ${b.lng.toFixed(5)}</dd></div><div><dt>Source</dt><dd>${b.source==='demo'?'Demo fixture':'Sensor test'}</dd></div></dl><p class="detail-note">${b.status==='stale'?'This reading is older than 30 minutes. Check the sensor before dispatching.':b.status==='missing'?'No valid reading has arrived for this bin. Inspect the sensor and bin identity.':b.collection==='collected'?'Demo collection recorded. Fill level remains the last sensor value until a newer reading arrives.':'Locations and readings are illustrative. No physical bin or crew is connected.'}</p>${b.status==='ready'?`<div class="detail-actions"><button class="button primary wide" id="detail-select" ${!state.online?'disabled':''}>${state.selected.has(id)?'Remove from selection':'Select for demo dispatch'}</button></div>`:''}`;
+  const action=$('#detail-select');if(action)action.onclick=()=>{state.selected.has(id)?state.selected.delete(id):state.selected.add(id);$('#detail-dialog').close();render();};$('#detail-dialog').showModal();
+}
+function openDispatch(){
+  if(!state.data || !state.online)return;
+  render();
+  if(!state.selected.size){toast('Choose a fresh, pickup-ready bin to create a dispatch.');return;}
+  $('#dispatch-error').textContent='';
+  $('#dispatch-summary').textContent=[...state.selected].map(id=>{const b=state.data.bins.find(b=>b.id===id);return `${id} · ${b.location} (${b.fill}%)`;}).join(' / ');
+  $('#dispatch-dialog').showModal();
+}
+$('#refresh').onclick=()=>load(true);
+const loginDialog = $('#login-dialog');
+let loginPointerStartedOutside = false;
+
+function enterGuestDemo() {
+  loginDialog.close();
+  $('#workspace-label').textContent = 'Guest demo';
+  $('#session-state').hidden = false;
+  $('#main').focus({ preventScroll: true });
+}
+
+function isOutsideLogin(event) {
+  const bounds = loginDialog.getBoundingClientRect();
+  return event.clientX < bounds.left || event.clientX > bounds.right
+    || event.clientY < bounds.top || event.clientY > bounds.bottom;
+}
+
+$('#open-login').onclick = () => {
+  loginPointerStartedOutside = false;
+  loginDialog.showModal();
+};
+loginDialog.addEventListener('pointerdown', event => {
+  loginPointerStartedOutside = event.target === loginDialog && isOutsideLogin(event);
+});
+loginDialog.addEventListener('click', event => {
+  if (loginPointerStartedOutside && event.target === loginDialog && isOutsideLogin(event)) {
+    enterGuestDemo();
+  }
+  loginPointerStartedOutside = false;
+});
+loginDialog.addEventListener('cancel', event => {
+  event.preventDefault();
+  enterGuestDemo();
+});
+$('#search').oninput=e=>{state.query=e.target.value;render();};$('#status-filter').onchange=e=>{state.filter=e.target.value;render();};
+document.addEventListener('click', e => {
+  const navigation = e.target.closest('[data-view]');
+  if (navigation) navigate(navigation.dataset.view, navigation.dataset.filter || 'all');
+
+  const detail = e.target.closest('[data-detail]');
+  if (detail) showDetail(detail.dataset.detail);
+
+  const health = e.target.closest('[data-health-filter]');
+  if (health) navigate('health', health.dataset.healthFilter);
+
+  if (e.target.closest('[data-select-ready]')) selectReadyBins();
+  if (e.target.closest('[data-review-selection]')) openDispatch();
+
+  const dispatch = e.target.closest('[data-dispatch], [data-complete]');
+  if (dispatch) showDispatch(dispatch.dataset.dispatch || dispatch.dataset.complete);
+
+  const confirm = e.target.closest('[data-confirm-complete]');
+  if (confirm) completeDispatch(confirm);
+
+  const dispatchBin = e.target.closest('[data-dispatch-bin]');
+  if (dispatchBin) {
+    $('#dispatch-detail-dialog').close();
+    showDetail(dispatchBin.dataset.dispatchBin);
+  }
+});
+$('#bin-rows').addEventListener('change',e=>{if(!e.target.matches('[data-select]'))return;const id=e.target.dataset.select;e.target.checked?state.selected.add(id):state.selected.delete(id);selectionBar();});
+$('#select-ready').onclick=selectReadyBins;
+$('#clear-selection').onclick=()=>{state.selected.clear();render();};$('#open-dispatch').onclick=openDispatch;$('#cancel-dispatch').onclick=()=>$('#dispatch-dialog').close();
+$('#dispatch-form').onsubmit=async e=>{e.preventDefault();$('#confirm-dispatch').disabled=true;$('#dispatch-error').textContent='';try{accept(await request('/api/dispatches',{binIds:[...state.selected],crew:$('#crew').value}));state.selected.clear();$('#dispatch-dialog').close();render();toast('Demo dispatch created and saved locally.');}catch(error){$('#dispatch-error').textContent=error.message;}finally{$('#confirm-dispatch').disabled=false;}};
+setInterval(()=>{if(state.data&&state.online&&!document.querySelector('dialog[open]'))render();},30000);
+loginDialog.showModal();
+load();
+
+{
+  "folders": [{ "path": "." }],
+  "settings": { "editor.tabSize": 2, "files.exclude": { ".local": true } }
+}
+
+export const PICKUP_THRESHOLD = 80;
+export const STALE_AFTER_MS = 30 * 60 * 1000;
+
+// Approximate, illustrative positions only; not a deployed inventory.
+export function demoBins(now = Date.now()) {
+  const rows = [
+    ['Strijpsestraat',94,2,21,28], ['Sint Trudoplein',42,4,13,58],
+    ['Glaslaan',64,120,77,35], ['Philitelaan',88,2,44,61],
+    ['Kastanjelaan',null,null,33,84], ['Schootsestraat',31,8,9,79],
+    ['Leidingstraat',58,6,54,27], ['Klokgebouw',71,3,85,18],
+    ['Torenallee',82,2,64,19], ['Ketelhuisplein',41,5,74,78],
+    ['Beukenlaan',22,9,90,57], ['Essenstraat',86,5,56,85]
+  ];
+  return rows.map(([location,fill,minutes,x,y],i)=>({
+    id:`BIN-${String(i+1).padStart(3,'0')}`,location,fill,
+    observedAt:minutes === null ? null : new Date(now-minutes*60000).toISOString(),
+    x,y,lat:51.444+(100-y)*0.00006,lng:5.447+x*0.00009,
+    wasteType:i%3===0?'Mixed waste':i%3===1?'Paper':'Packaging',
+    source:'demo', collection:i===11?'assigned':'none',
+    dispatchId:i===11?'DSP-DEMO-001':null
+  }));
+}
+
+export function statusOf(bin, now = Date.now()) {
+  if (bin.observedAt === null || bin.fill === null) return 'missing';
+  if (now-Date.parse(bin.observedAt)>STALE_AFTER_MS) return 'stale';
+  if (bin.collection==='assigned') return 'assigned';
+  if (bin.collection==='collected') return 'collected';
+  return bin.fill>=PICKUP_THRESHOLD?'ready':'monitoring';
+}
+
+export function validateReading(input,bins,now=Date.now()) {
+  if (!input || typeof input!=='object' || Array.isArray(input)) throw new Error('A reading object is required.');
+  const bin=bins.find(b=>b.id===input.binId);
+  if (!bin) throw new Error('Unknown bin ID. Register the bin before ingestion.');
+  if (typeof input.fillPercent!=='number' || !Number.isFinite(input.fillPercent) || input.fillPercent<0 || input.fillPercent>100) throw new Error('fillPercent must be a number from 0 to 100.');
+  if (typeof input.observedAt!=='string' || !/^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(input.observedAt)) throw new Error('observedAt must include an ISO date and timezone.');
+  const time=Date.parse(input.observedAt);
+  if (!Number.isFinite(time) || time>now+60000 || time<now-7*86400000) throw new Error('Reading timestamp must be within the last 7 days and not in the future.');
+  if (bin.observedAt && time<=Date.parse(bin.observedAt)) throw new Error('Reading must be newer than the stored reading.');
+  return {bin,time};
+}
+
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#183c32"><title>Binwise · Neighborhood operations</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"><script type="module" src="/app.js"></script></head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Binwise overview"><span class="brand-mark" aria-hidden="true">▧</span> binwise</a>
+    <p class="eyebrow workspace-label" id="workspace-label">Operator workspace</p>
+    <nav aria-label="Main navigation">
+      <button class="nav active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Overview</button>
+      <button class="nav" data-view="directory"><span aria-hidden="true">▦</span>Bin directory</button>
+      <button class="nav" data-view="queue"><span aria-hidden="true">↗</span>Collection queue</button>
+      <button class="nav" data-view="health"><span aria-hidden="true">⌁</span>Sensor health</button>
+    </nav>
+    <div class="pilot"><span class="pilot-dot"></span><strong>Eindhoven pilot</strong><p>Strijp neighborhood</p><span class="demo-tag">Demo workspace</span></div>
+    <div class="sidebar-bottom">Intelligent bin network<br><span>Local prototype · v0.1</span></div>
+  </aside>
+  <main id="main" tabindex="-1">
+    <header class="page-header"><div><p class="eyebrow">Operations <span>/</span> Eindhoven</p><h1 id="page-title">A cleaner neighborhood, in view.</h1><p class="subtitle" id="page-subtitle">Know what needs collecting. Keep the rest moving.</p></div><div class="header-actions"><span class="badge neutral" id="session-state" role="status" hidden>Guest demo</span><button id="open-login" class="button secondary" aria-haspopup="dialog">Sign in</button><button id="refresh" class="button secondary"><span aria-hidden="true">↻</span> Refresh readings</button></div></header>
+    <div class="demo-notice"><strong>Demo data</strong><span>Illustrative locations and sensor readings. No bins are connected.</span><span class="notice-label">Neighborhood pilot</span></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <div id="loading" class="loading" role="status">Loading neighborhood data…</div>
+    <div id="dashboard" hidden>
+      <section class="metrics" id="metrics" aria-label="Network summary"></section>
+      <section class="card view-panel" id="view-panel" aria-labelledby="view-panel-heading" hidden></section>
+      <div class="overview-grid" id="overview-grid">
+        <section class="card map-card" aria-labelledby="map-heading"><div class="section-heading"><div><p class="eyebrow">The neighborhood</p><h2 id="map-heading">Network overview</h2></div><span class="badge neutral">Strijp, Eindhoven</span></div><div class="map" id="map"><img src="/design/neighborhood.svg" alt="Illustrative street layout, not a navigation map"><div id="map-pins"></div><span class="map-note">Schematic · approximate locations</span></div><div class="legend"><span><i class="dot ready"></i>Pickup ready</span><span><i class="dot monitoring"></i>Monitoring</span><span><i class="dot stale"></i>Needs attention</span><span><i class="dot assigned"></i>In collection</span></div></section>
+        <section class="card pickup-card" aria-labelledby="pickup-heading"><div class="section-heading"><div><p class="eyebrow">Prioritize the next stop</p><h2 id="pickup-heading">Next for collection</h2></div><span class="queue-count" id="queue-count">0</span></div><p class="muted small">Fresh readings at or above 80% full</p><div id="pickup-list"></div><button id="select-ready" class="button primary wide">Select pickup-ready bins <span aria-hidden="true">↗</span></button><p class="caption">Creates a local demo dispatch. No crew is notified.</p></section>
+      </div>
+      <section class="card directory" aria-labelledby="directory-heading"><div class="section-heading directory-heading"><div><p class="eyebrow" id="directory-eyebrow">Your connected places · demo</p><h2 id="directory-heading">Bin directory</h2></div><div class="table-tools"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search bin or location" aria-label="Search bin or location"></label><label class="sr-only" for="status-filter">Filter by status</label><select id="status-filter"><option value="all">All statuses</option><option value="ready">Pickup ready</option><option value="monitoring">Monitoring</option><option value="attention">Needs attention</option><option value="stale">Stale readings</option><option value="missing">No reading</option><option value="assigned">In collection</option><option value="collected">Collected</option></select></div></div>
+        <div class="table-wrap"><table><thead><tr><th class="check-cell"><span class="sr-only">Select for dispatch</span></th><th>Bin / location</th><th>Fill level</th><th>Last reading</th><th>Status</th><th><span class="sr-only">Details</span></th></tr></thead><tbody id="bin-rows"></tbody></table></div><div class="table-footer"><span id="result-count"></span><span>Stale after 30 min · Pickup threshold 80%</span></div>
+      </section>
+      <section class="card dispatch-card" id="dispatch-section" aria-labelledby="dispatch-heading"><div class="section-heading"><div><p class="eyebrow">Local workflow</p><h2 id="dispatch-heading">Demo dispatches</h2></div><span class="badge neutral">Saved on this computer</span></div><div id="dispatch-list"></div></section>
+      <footer class="page-footer"><span id="fetched-at"></span><span>Sensor integration pending · Demo readings retain their original timestamps</span></footer>
+    </div>
+  </main>
+  <div class="selection-bar" id="selection-bar" hidden><span><strong id="selected-count">0</strong> bins selected</span><button class="button secondary" id="clear-selection">Clear</button><button class="button primary" id="open-dispatch">Create demo dispatch ↗</button></div>
+  <dialog id="detail-dialog" aria-labelledby="detail-title"><div id="detail-content"></div><form method="dialog"><button class="button secondary wide">Close details</button></form></dialog>
+  <dialog id="dispatch-dialog" aria-labelledby="dispatch-title"><p class="eyebrow">Demo collection workflow</p><h2 id="dispatch-title">Create a dispatch</h2><p class="muted">Assign the selected bins to a demo crew. This stays on this computer.</p><div id="dispatch-summary" class="dispatch-summary"></div><form id="dispatch-form"><label for="crew">Demo crew</label><select id="crew" required></select><p class="caption">Readings are checked again before assignment. Stale or already assigned bins cannot be dispatched.</p><div class="dialog-actions"><button type="button" class="button secondary" id="cancel-dispatch">Cancel</button><button class="button primary" type="submit" id="confirm-dispatch">Create demo dispatch</button></div><p id="dispatch-error" class="inline-error" role="alert"></p></form></dialog>
+  <dialog id="dispatch-detail-dialog" aria-labelledby="dispatch-detail-title"><div id="dispatch-detail-content"></div><p id="completion-error" class="inline-error" role="alert"></p><form method="dialog"><button class="button secondary wide">Close dispatch</button></form></dialog>
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <p class="eyebrow">Operator workspace</p><h2 id="login-title">Sign into your account</h2>
+    <p class="muted">Sign in to your waste collection workspace.</p>
+    <div class="login-fields"><label for="login-email">Work email</label><input id="login-email" type="email" placeholder="name@company.com" autocomplete="off" disabled><label for="login-password">Password</label><input id="login-password" type="password" placeholder="Enter your password" autocomplete="off" disabled><button class="button primary wide" disabled>Sign in</button></div>
+    <p class="caption">Account setup is pending. Click outside this menu to explore the guest demo.</p>
+    <a id="create-account" class="button secondary wide" href="about:blank" target="_blank" rel="noopener noreferrer">Don’t have one? Create an account</a>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>This app needs JavaScript. Start the local Node server and enable JavaScript to view the demo.</noscript>
+</body></html>
+
+const mapColors={ready:'ready',monitoring:'monitoring',stale:'stale',missing:'missing',assigned:'assigned',collected:'collected'};
+export function renderMap(bins,onSelect){
+  const target=document.querySelector('#map-pins');target.replaceChildren();
+  for(const bin of bins){const pin=document.createElement('button');pin.className=`map-pin ${mapColors[bin.status]||'missing'}`;pin.style.left=bin.x+'%';pin.style.top=bin.y+'%';pin.textContent=bin.fill===null?'?':bin.fill;pin.setAttribute('aria-label',`${bin.id}, ${bin.location}, ${bin.fill===null?'no reading':bin.fill+'% full'}, ${bin.status}`);pin.title=`${bin.id} · ${bin.location}`;pin.addEventListener('click',()=>onSelect(bin.id));target.append(pin);}
+}
+
+{
+  "name": "binwise-pilot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env scripts/launch.mjs",
+    "start": "node --env-file-if-exists=.env scripts/launch.mjs",
+    "check": "node --check server.mjs && node --check domain.mjs && node --check app.js && node --check maps.js && node --check api-client.js && node --check preview-api.js && node --check scripts/launch.mjs && node --check scripts/build-figma-preview.mjs",
+    "figma:export": "node scripts/build-figma-preview.mjs",
+    "test": "node --test --test-isolation=none tests/*.test.mjs"
+  },
+  "engines": { "node": ">=22.0.0" }
+}
+
+import { demoBins, statusOf, PICKUP_THRESHOLD, STALE_AFTER_MS } from './domain.mjs';
+
+const storageKey = 'binwise-figma-demo-v1';
+const crews = ['Demo crew A', 'Demo crew B'];
+let persistence = 'browser';
+let model;
+
+function getModel() {
+  if (model) return model;
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey));
+    if (Array.isArray(saved?.bins) && Array.isArray(saved?.dispatches)) model = saved;
+  } catch {
+    persistence = 'memory';
+  }
+  model ??= {
+    bins: demoBins(),
+    dispatches: [{
+      id: 'DSP-DEMO-001', binIds: ['BIN-012'], crew: crews[0],
+      createdAt: new Date().toISOString(), status: 'assigned'
+    }]
+  };
+  return model;
+}
+
+function snapshot() {
+  const current = getModel();
+  return structuredClone({
+    mode: 'demo', runtime: 'preview', persistence,
+    bins: current.bins.map(bin => ({ ...bin, status: statusOf(bin) })),
+    dispatches: current.dispatches, crews,
+    threshold: PICKUP_THRESHOLD, staleAfterMinutes: STALE_AFTER_MS / 60000,
+    serverTime: new Date().toISOString(), csrfToken: 'preview-session'
+  });
+}
+
+function save(draft) {
+  model = draft;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(model));
+  } catch {
+    persistence = 'memory';
+  }
+  return snapshot();
+}
+
+export async function previewRequest(path, input) {
+  if (path === '/api/bootstrap' && input === undefined) return snapshot();
+  const draft = structuredClone(getModel());
+  if (path === '/api/dispatches' && input) {
+    if (!Array.isArray(input.binIds) || !input.binIds.length
+      || new Set(input.binIds).size !== input.binIds.length) {
+      throw new Error('Choose one or more distinct bins.');
+    }
+    if (!crews.includes(input.crew)) throw new Error('Choose a demo crew.');
+    const bins = input.binIds.map(id => draft.bins.find(bin => bin.id === id));
+    if (bins.some(bin => !bin || statusOf(bin) !== 'ready')) {
+      throw new Error('Only fresh, unassigned bins at or above 80% can be dispatched. Refresh the queue.');
+    }
+    const dispatch = {
+      id: `DSP-${crypto.randomUUID().slice(0, 8).toUpperCase()}`,
+      binIds: input.binIds, crew: input.crew,
+      status: 'assigned', createdAt: new Date().toISOString()
+    };
+    draft.dispatches.push(dispatch);
+    bins.forEach(bin => {
+      bin.collection = 'assigned';
+      bin.dispatchId = dispatch.id;
+    });
+    return save(draft);
+  }
+  const completion = path.match(/^\/api\/dispatches\/([A-Z0-9-]+)\/complete$/);
+  if (completion && input) {
+    const dispatch = draft.dispatches.find(item => item.id === completion[1]);
+    if (!dispatch || dispatch.status !== 'assigned') throw new Error('Active dispatch not found.');
+    dispatch.status = 'completed';
+    dispatch.completedAt = new Date().toISOString();
+    draft.bins.filter(bin => bin.dispatchId === dispatch.id).forEach(bin => {
+      bin.collection = 'collected';
+      bin.collectedAt = dispatch.completedAt;
+    });
+    return save(draft);
+  }
+  throw new Error('This action is unavailable in the demo preview.');
+}
+
+import http from 'node:http';
+import {readFile,writeFile,mkdir,rename} from 'node:fs/promises';
+import {resolve} from 'node:path';
+import {randomBytes,randomUUID,timingSafeEqual} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {demoBins,statusOf,validateReading,PICKUP_THRESHOLD,STALE_AFTER_MS} from './domain.mjs';
+
+const root=fileURLToPath(new URL('.',import.meta.url));
+const publicFiles=new Map([['/','index.html'],['/index.html','index.html'],['/styles.css','styles.css'],['/app.js','app.js'],['/maps.js','maps.js'],['/design/neighborhood.svg','design/neighborhood.svg'],['/assets/Manrope.ttf','assets/Manrope.ttf']]);
+const types={html:'text/html; charset=utf-8',css:'text/css; charset=utf-8',js:'text/javascript; charset=utf-8',svg:'image/svg+xml',ttf:'font/ttf'};
+publicFiles.set('/assets/favicon.svg','assets/favicon.svg');
+publicFiles.set('/api-client.js','api-client.js');
+const crews=['Demo crew A','Demo crew B'];
+
+export async function createApp({dataDir=resolve(root,'.local'),ingestToken=process.env.BINWISE_INGEST_TOKEN}={}) {
+  const token=randomBytes(32).toString('hex');
+  const initial={bins:demoBins(),dispatches:[{id:'DSP-DEMO-001',binIds:['BIN-012'],crew:crews[0],createdAt:new Date().toISOString(),status:'assigned'}]};
+  let state=initial;
+  await mkdir(dataDir,{recursive:true});
+  try {state=JSON.parse(await readFile(resolve(dataDir,'demo-state.json'),'utf8'));}
+  catch(error){if(error.code!=='ENOENT') throw new Error('Cannot read local demo state. Restore or move .local/demo-state.json before starting.',{cause:error});}
+  let serial=Promise.resolve();
+  async function mutate(fn) {
+    const operation=serial.then(async()=>{
+      const draft=structuredClone(state);const result=fn(draft);
+      const file=resolve(dataDir,'demo-state.json');
+      await writeFile(file+'.tmp',JSON.stringify(draft,null,2));await rename(file+'.tmp',file);state=draft;return result;
+    });
+    serial=operation.catch(()=>{});return operation;
+  }
+  const payload=()=>({mode:'demo',bins:state.bins.map(b=>({...b,status:statusOf(b)})),dispatches:state.dispatches,crews,threshold:PICKUP_THRESHOLD,staleAfterMinutes:STALE_AFTER_MS/60000,serverTime:new Date().toISOString(),csrfToken:token});
+  const json=(res,status,data)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data));};
+  async function body(req){let raw='';for await(const chunk of req){raw+=chunk;if(Buffer.byteLength(raw)>16384){const e=new Error('Request body too large.');e.status=413;throw e;}}try{return JSON.parse(raw);}catch{const e=new Error('Invalid JSON.');e.status=400;throw e;}}
+  const bad=message=>Object.assign(new Error(message),{status:400});
+  return http.createServer(async(req,res)=>{
+    res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+    try {
+      const url=new URL(req.url,'http://localhost');
+      if(req.method==='GET'&&url.pathname==='/api/bootstrap')return json(res,200,payload());
+      if(req.method==='POST'&&url.pathname==='/api/readings'){
+        if(!ingestToken)return json(res,503,{error:'Sensor ingestion is disabled. This is a demo workspace.'});
+        const supplied=req.headers.authorization||'';const expected='Bearer '+ingestToken;
+        if(Buffer.byteLength(supplied)!==Buffer.byteLength(expected)||!timingSafeEqual(Buffer.from(supplied),Buffer.from(expected)))return json(res,401,{error:'Valid ingestion credentials required.'});
+        const input=await body(req);await mutate(draft=>{
+          let result;try{result=validateReading(input,draft.bins);}catch(e){throw bad(e.message);}
+          result.bin.fill=input.fillPercent;result.bin.observedAt=new Date(result.time).toISOString();result.bin.source='sensor-test';
+          if(result.bin.collection==='collected'&&result.time>Date.parse(result.bin.collectedAt)){result.bin.collection='none';result.bin.dispatchId=null;}
+        });return json(res,200,{accepted:true});
+      }
+      if(req.method==='POST'&&url.pathname.startsWith('/api/')){
+        const origin=req.headers.origin;
+        if((origin&&origin!==`http://${req.headers.host}`)||req.headers['x-binwise-token']!==token)return json(res,403,{error:'Invalid local session. Refresh the page.'});
+        if(url.pathname==='/api/dispatches'){
+          const input=await body(req);await mutate(draft=>{
+            if(!Array.isArray(input.binIds)||!input.binIds.length||input.binIds.length>12||new Set(input.binIds).size!==input.binIds.length)throw bad('Choose one or more distinct bins.');
+            if(!crews.includes(input.crew))throw bad('Choose a demo crew.');
+            const bins=input.binIds.map(id=>draft.bins.find(b=>b.id===id));
+            if(bins.some(b=>!b||statusOf(b)!=='ready'))throw bad('Only fresh, unassigned bins at or above 80% can be dispatched. Refresh the queue.');
+            const dispatch={id:'DSP-'+randomUUID().slice(0,8).toUpperCase(),binIds:input.binIds,crew:input.crew,status:'assigned',createdAt:new Date().toISOString()};
+            draft.dispatches.push(dispatch);for(const b of bins){b.collection='assigned';b.dispatchId=dispatch.id;}
+          });return json(res,201,payload());
+        }
+        const match=url.pathname.match(/^\/api\/dispatches\/([A-Z0-9-]+)\/complete$/);
+        if(match){await mutate(draft=>{
+          const d=draft.dispatches.find(d=>d.id===match[1]);if(!d||d.status!=='assigned')throw bad('Active dispatch not found.');
+          d.status='completed';d.completedAt=new Date().toISOString();for(const b of draft.bins.filter(b=>b.dispatchId===d.id)){b.collection='collected';b.collectedAt=d.completedAt;}
+        });return json(res,200,payload());}
+      }
+      if(req.method!=='GET'&&req.method!=='HEAD')return json(res,405,{error:'Method not allowed.'});
+      const file=publicFiles.get(url.pathname);if(!file)return json(res,404,{error:'Not found.'});
+      const bytes=await readFile(resolve(root,file));res.writeHead(200,{'Content-Type':types[file.split('.').pop()],'Cache-Control':'no-cache'});res.end(req.method==='HEAD'?undefined:bytes);
+    }catch(e){if(!e.status)console.error(e);json(res,e.status||500,{error:e.status?e.message:'The local backend could not complete this request. Try again.'});}
+  });
+}
+
+if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
+  const server=await createApp();const port=Number(process.env.PORT)||5180;
+  server.listen(port,'127.0.0.1',()=>console.log(`Binwise demo: http://localhost:${port}`));
+  server.on('error',error=>{console.error(error.message);process.exitCode=1;});
+}
+
+@echo off
+setlocal
+call "%~dp0scripts\start-binwise.cmd"
+if errorlevel 1 (
+  echo.
+  echo Binwise could not start. Copy the error above so it can be checked.
+  pause
+)
+
+@font-face{font-family:Manrope;src:url('/assets/Manrope.ttf') format('truetype');font-weight:200 800;font-display:swap}
+:root{--ink:#1e352b;--muted:#68746a;--green:#183c32;--lime:#d8ef91;--bg:#f5f6f1;--border:#e8ebe3;--ready:#b75d38;--monitoring:#246c52;--stale:#9a7426;--assigned:#4e6a99;--missing:#7c8680;--collected:#66816c;font-family:Manrope,'Segoe UI',sans-serif;color:var(--ink);background:var(--bg);font-synthesis:none}
+*{box-sizing:border-box}body{margin:0;font-size:14px;line-height:1.5}button,input,select{font:inherit}button,a,input,select{touch-action:manipulation}button{cursor:pointer}button:disabled{cursor:not-allowed;opacity:.5}a{color:inherit}button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #688c37;outline-offset:4px}[hidden]{display:none!important}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.skip{position:fixed;top:-70px;left:12px;padding:12px;background:var(--lime);z-index:20}.skip:focus{top:12px}.sidebar{position:fixed;inset:0 auto 0 0;width:216px;background:var(--green);color:#c5d7ca;padding:28px 24px;display:flex;flex-direction:column;z-index:5}.brand{font-size:28px;font-weight:800;letter-spacing:-1px;text-decoration:none;color:#edf5e3;display:flex;align-items:center;gap:9px}.brand-mark{font-size:28px;font-weight:400}.eyebrow{font-size:10px;font-weight:800;letter-spacing:1.7px;text-transform:uppercase;margin:0 0 7px}.workspace-label{color:#a9c1af;letter-spacing:1px;margin:44px 0 20px;font-size:9px}.sidebar nav{display:grid;gap:9px}.nav{border:0;background:none;color:#c5d7ca;display:flex;gap:12px;align-items:center;width:100%;text-align:left;padding:13px 12px;border-radius:8px;font-size:12px;font-weight:600}.nav span{font-size:18px;width:18px}.nav:hover{background:#2d5145}.nav.active{background:var(--lime);color:var(--green)}.pilot{margin-top:47px;font-size:12px}.pilot p{margin:7px 0 13px;color:#a9c1af;font-size:11px}.pilot-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--lime);margin-right:8px}.demo-tag{color:var(--lime);font-size:9px;letter-spacing:1px;text-transform:uppercase}.sidebar-bottom{margin-top:auto;font-size:10px;line-height:1.9;color:#abc0b1}.sidebar-bottom span{color:#83a08e}main{margin-left:216px;padding:31px 32px 24px;max-width:1900px}.page-header{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:26px}.page-header .eyebrow{color:var(--muted);letter-spacing:1.4px}.eyebrow span{margin:0 8px;color:#b2b8af}h1{font-size:clamp(23px,2.2vw,34px);line-height:1.25;letter-spacing:-1.2px;margin:9px 0 7px;font-weight:750}h2{font-size:18px;line-height:1.4;letter-spacing:-.45px;margin:0;font-weight:750}.subtitle{font-size:12px;color:var(--muted);margin:0}.button{border:1px solid transparent;border-radius:8px;padding:11px 16px;display:inline-flex;justify-content:center;align-items:center;gap:10px;font-size:12px;font-weight:650;min-height:42px;white-space:nowrap}.primary{background:var(--green);color:#f7faef}.primary:hover{background:#2b5544}.secondary{background:#fff;border-color:#dfe5d9;color:var(--ink)}.secondary:hover{background:#eef2e7}.button.wide{width:100%}.demo-notice{display:flex;align-items:center;gap:14px;background:#fff9e7;padding:13px 17px;border:1px solid #f0e7c9;border-radius:9px;color:#78642e;font-size:11px;margin-bottom:24px}.demo-notice strong{text-transform:uppercase;font-size:9px;letter-spacing:1px;white-space:nowrap}.notice-label{margin-left:auto;font-size:10px;white-space:nowrap;color:#91804f}.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:24px}.metric{background:white;border:1px solid var(--border);border-radius:12px;padding:16px 20px}.metric-label{color:var(--muted);font-size:11px;margin:0}.metric-value{font-size:31px;line-height:1.3;font-weight:750;margin:7px 0 4px;letter-spacing:-1px}.metric-value span{float:right;font-size:17px;color:#8d9e87;font-weight:400;margin-top:9px}.metric-caption{font-size:10px;color:var(--muted);margin:0}.overview-grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(290px,1fr);gap:20px;margin-bottom:24px}.card{background:#fff;border:1px solid var(--border);border-radius:13px;padding:21px}.section-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.section-heading .eyebrow{color:#86917d;font-size:9px;letter-spacing:1.3px;margin-bottom:5px}.badge{display:inline-flex;padding:4px 9px;border-radius:5px;font-size:10px;font-weight:600;white-space:nowrap}.neutral{background:#f1f3ed;color:#697361}.badge.ready{background:#f9ede6;color:#a6502d}.badge.monitoring{background:#edf5ed;color:#33664a}.badge.stale{background:#fff4d8;color:#89631c}.badge.missing{background:#edf0ed;color:#626d65}.badge.assigned{background:#eaf0fa;color:#49668e}.badge.collected{background:#edf3ec;color:#59745d}.map-card{padding:19px 18px 16px;overflow:hidden}.map-card .section-heading{padding:0 2px 17px}.map{position:relative;width:100%;aspect-ratio:800/390;background:#edf0e8;border-radius:7px;overflow:hidden}.map img{width:100%;height:100%;object-fit:fill;display:block}.map-pin{position:absolute;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:13px;border:3px solid #fff9;background:var(--monitoring);color:white;font-size:10px;font-weight:800;box-shadow:0 3px 9px #21352320;transition:transform .15s,box-shadow .15s;z-index:1}.map-pin:hover,.map-pin:focus-visible{transform:translate(-50%,-50%) scale(1.18);z-index:2;box-shadow:0 4px 12px #21352340}.map-pin.ready,.dot.ready{background:var(--ready)}.map-pin.monitoring,.dot.monitoring{background:var(--monitoring)}.map-pin.stale,.dot.stale{background:var(--stale)}.map-pin.missing{background:var(--missing)}.map-pin.assigned,.dot.assigned{background:var(--assigned)}.map-pin.collected{background:var(--collected)}.map-note{position:absolute;bottom:9px;right:9px;border-radius:4px;background:#ffffffdf;padding:4px 7px;font-size:8px;color:#5d6a5c}.legend{display:flex;gap:17px;flex-wrap:wrap;margin-top:13px;color:var(--muted);font-size:9px}.legend span{display:flex;align-items:center;gap:5px}.dot{display:inline-block;width:6px;height:6px;border-radius:50%}.pickup-card{display:flex;flex-direction:column;padding:23px}.queue-count{display:grid;place-items:center;width:30px;height:30px;background:#f6ede6;color:#b2603c;border-radius:50%;font-size:12px;font-weight:750}.muted{color:var(--muted)}.small{font-size:11px}.pickup-item{border:0;background:none;border-top:1px solid #edf0e8;width:100%;padding:17px 0;display:flex;justify-content:space-between;text-align:left;color:var(--ink);gap:10px}.pickup-item:hover strong{text-decoration:underline}.pickup-item strong{font-size:13px;display:block}.pickup-item small{font-size:9px;color:var(--muted);display:block;margin-top:3px}.pickup-item b{font-size:22px;color:var(--ready);letter-spacing:-.7px;align-self:center}.pickup-card>.button{margin-top:auto}.caption{font-size:10px;color:var(--muted);margin:10px 0 0;line-height:1.7}.pickup-card>.caption{text-align:center}.directory{padding:22px 22px 0;margin-bottom:24px}.table-tools{display:flex;align-items:center;gap:10px}.search{display:flex;align-items:center;gap:7px;border:1px solid var(--border);border-radius:7px;padding:8px 10px}.search span{font-size:20px;line-height:1;color:#7b8777}.search input{border:0;width:170px;outline:none;font-size:11px;background:transparent;color:var(--ink)}select{background:#fff;border:1px solid #dfe4d9;border-radius:7px;color:#47583f;font-size:11px;padding:10px;max-width:100%}.table-wrap{overflow:auto;margin-top:19px}table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}th{font-size:9px;text-transform:uppercase;letter-spacing:1px;color:#7a8576;font-weight:650;padding:10px 12px 12px;background:#fafbf8}td{font-size:11px;padding:15px 12px;border-bottom:1px solid #edf0e9}.check-cell{width:30px;padding-left:0}input[type=checkbox]{accent-color:var(--green);width:15px;height:15px;cursor:pointer}.bin-name{display:block;font-size:12px;font-weight:700;color:var(--ink);background:none;padding:0;border:0;text-align:left}.bin-name:hover{text-decoration:underline}.bin-id{display:block;font-size:9px;color:var(--muted);margin-top:4px}.fill-cell{min-width:130px}.fill-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11px}.fill-track{width:98px;max-width:100%;height:4px;background:#edf0e8;border-radius:8px;overflow:hidden}.fill-track span{display:block;height:100%;border-radius:8px;background:var(--monitoring)}.fill-track.ready span{background:var(--ready)}.fill-track.stale span,.fill-track.missing span{background:var(--stale)}.fill-track.assigned span{background:var(--assigned)}.fill-track.collected span{background:var(--collected)}.reading small{display:block;font-size:9px;color:var(--muted);margin-top:3px}.details-link{border:0;background:none;font-size:19px;color:#82917b;padding:5px 10px}.table-footer{display:flex;justify-content:space-between;gap:12px;padding:14px 0;font-size:9px;color:var(--muted)}.dispatch-card{margin-bottom:20px}.dispatch-row{display:flex;align-items:center;gap:20px;padding:15px 0;border-bottom:1px solid var(--border)}.dispatch-row:last-child{border:0;padding-bottom:0}.dispatch-row strong{display:block;font-size:12px}.dispatch-row small{display:block;font-size:10px;color:var(--muted);margin-top:3px}.dispatch-row .badge{margin-left:auto}.page-footer{display:flex;justify-content:space-between;gap:10px;font-size:9px;color:#828d7c;padding:0 1px 20px}.selection-bar{position:fixed;bottom:20px;left:calc(50% + 108px);transform:translateX(-50%);background:#fff;padding:12px 16px;border:1px solid #dfe6d6;border-radius:12px;box-shadow:0 8px 40px #163c3225;display:flex;align-items:center;gap:12px;z-index:8}.selection-bar>span{margin-right:24px;font-size:12px;white-space:nowrap}.selection-bar strong{font-size:17px;margin-right:4px}dialog{border:1px solid var(--border);border-radius:16px;padding:30px;max-width:490px;width:calc(100% - 32px);color:var(--ink);box-shadow:0 24px 90px #183c3230}dialog::backdrop{background:#173a3266;backdrop-filter:blur(3px)}dialog h2{font-size:24px;margin:5px 0 10px}dialog p{font-size:12px}dialog label{display:block;font-size:12px;font-weight:700;margin-bottom:7px}dialog select{width:100%;font-size:12px}.dialog-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:24px}.dispatch-summary{padding:15px;background:#f5f7ef;border-radius:9px;margin:18px 0;font-size:12px}.detail-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin:24px 0}.detail-grid dt{font-size:10px;color:var(--muted);margin-bottom:5px}.detail-grid dd{margin:0;font-size:12px;font-weight:650}.detail-note{background:#fff8e8;padding:12px;border-radius:8px;color:#806b35}.detail-actions{margin-bottom:15px}.error{padding:15px;background:#f9e8e1;border:1px solid #eccbbc;color:#8b4029;border-radius:9px;margin-bottom:20px}.inline-error{color:#a34429}.loading{padding:70px 20px;text-align:center;color:var(--muted)}.empty{padding:28px 10px;text-align:center;font-size:12px;color:var(--muted)}.toast{position:fixed;bottom:22px;right:25px;background:var(--green);color:#f6faef;padding:15px 20px;box-shadow:0 5px 20px #0002;border-radius:9px;z-index:30;font-size:12px;max-width:350px}.error-mode .metrics{opacity:.5}.error-mode #dashboard{pointer-events:none}body:has(.selection-bar:not([hidden])) .page-footer{padding-bottom:85px}
+@media(min-width:1550px){.map{aspect-ratio:800/340}.pickup-item{padding:22px 0}.metric{padding:20px 24px}.metric-value{font-size:36px}}
+@media(max-width:1180px){.sidebar{width:185px;padding:24px 18px}main{margin-left:185px;padding:24px}.brand{font-size:25px}.overview-grid{grid-template-columns:minmax(0,1.5fr) minmax(270px,1fr)}.map{aspect-ratio:auto;height:320px}.map-pin{width:30px;height:30px;font-size:9px}.directory-heading{align-items:flex-start;flex-direction:column}.table-tools{width:100%;justify-content:space-between}.search{flex:1}.search input{width:100%}.selection-bar{left:calc(50% + 92px)}.legend{gap:9px}.map-card .section-heading .badge{display:none}.page-header{align-items:flex-start}.page-header>.button{font-size:0;gap:0;padding:10px 14px}.page-header>.button span{font-size:20px}.notice-label{display:none}.metrics{gap:10px}.metric{padding:14px}.metric-caption{font-size:9px}}
+@media(max-width:900px){.overview-grid{grid-template-columns:1fr}.map{height:auto;aspect-ratio:800/420}.pickup-card{display:block}.pickup-card>.button{margin-top:10px}#pickup-list{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:15px}.pickup-item{padding:15px 0}.pickup-item b{font-size:19px}.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.page-footer{flex-direction:column}.dispatch-row{flex-wrap:wrap;gap:10px}.demo-notice{align-items:flex-start}.selection-bar{width:calc(100% - 225px)}.selection-bar>span{margin-right:auto}.selection-bar .button{font-size:10px;padding:9px}}
+@media(max-width:640px){.sidebar{position:static;width:100%;padding:16px 18px 12px;gap:16px}.brand{font-size:25px}.workspace-label,.pilot,.sidebar-bottom{display:none}.sidebar nav{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.nav{justify-content:center;flex-direction:column;gap:4px;padding:8px 2px;font-size:9px;border-radius:7px}.nav span{font-size:17px}main{margin:0;padding:22px 15px}.page-header{gap:10px;margin-bottom:20px}h1{font-size:25px;letter-spacing:-.8px}.subtitle{font-size:10px}.page-header .eyebrow{font-size:8px}.demo-notice{padding:11px;gap:10px;font-size:10px;margin-bottom:18px}.demo-notice strong{font-size:8px}.metrics{gap:10px;margin-bottom:18px}.metric-label{font-size:10px}.metric-value{font-size:29px}.overview-grid{gap:18px;margin-bottom:18px}.card{padding:17px 14px}.map-card{padding:17px 12px 12px}.section-heading h2{font-size:17px}.section-heading .eyebrow{font-size:8px}.map{aspect-ratio:800/580}.map-pin{width:28px;height:28px;border-width:2px;font-size:8px;border-radius:11px}.map-note{font-size:7px}.legend{font-size:8px;gap:9px}.pickup-card{padding:20px}#pickup-list{display:block}.pickup-item{padding:15px 0}.pickup-item strong{font-size:13px}.pickup-item small{font-size:10px}.directory{padding:18px 13px 0}.table-tools{gap:6px}.search{padding:6px}.search input{font-size:10px;min-width:0}select{font-size:10px;padding:9px 6px}.table-footer{font-size:8px}.table-footer>span:last-child{max-width:140px;text-align:right}.table-wrap{margin-top:14px}td{padding:13px 8px}.fill-cell{min-width:115px}.dispatch-card .section-heading .badge{display:none}.dispatch-row .button{font-size:10px}.selection-bar{left:12px;right:12px;bottom:12px;transform:none;width:auto;padding:10px;gap:7px;flex-wrap:wrap}.selection-bar>span{font-size:10px;margin-right:auto}.selection-bar .button{font-size:9px;min-height:36px;padding:8px}.selection-bar strong{font-size:13px}.toast{left:15px;right:15px;bottom:90px;max-width:none}.dialog-actions{flex-direction:column-reverse}.dialog-actions .button{width:100%}dialog{padding:24px}.detail-grid{gap:16px}.dispatch-card{margin-bottom:18px}}
+.table-wrap{position:relative}
+.header-actions{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.login-fields{display:grid;gap:10px;margin:22px 0 16px}
+.login-fields label{margin:0}
+.login-fields input{width:100%;border:1px solid #dfe4d9;border-radius:8px;padding:12px;color:#68746a;background:#f8f9f5}
+.login-fields button{margin-top:8px}
+#create-account{margin-top:20px;text-decoration:none;white-space:normal;text-align:center}
+@media(max-width:1180px){.header-actions #refresh{font-size:0;gap:0;padding:10px 14px}.header-actions #refresh span{font-size:20px}.header-actions{gap:6px}}
+@media(max-width:640px){.header-actions{flex-direction:column;align-items:stretch}.header-actions .button{min-height:36px;padding:8px 10px;font-size:10px}}
+.metric-button{width:100%;text-align:left;color:var(--ink);font:inherit;cursor:pointer;transition:border-color .15s,background .15s}
+.metric-button:hover{border-color:#a4b993;background:#fbfdf7}
+.view-panel{margin-bottom:24px}
+.view-panel>p{color:var(--muted);font-size:12px;max-width:700px}
+.view-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:16px}
+.view-actions [aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
+.dispatch-info{flex:1;min-width:0}
+.dispatch-info small{overflow-wrap:anywhere}
+.dialog-bin-list{list-style:none;padding:0;margin:18px 0}
+.dialog-bin-list li{padding:10px 0;border-bottom:1px solid var(--border)}
+.dialog-bin-list .bin-name{font-size:13px}
+.dialog-bin-list small{color:var(--muted);font-size:10px}
+.dispatch-review-note{font-size:12px;color:var(--muted);line-height:1.7}
+.completion-action{margin-bottom:15px}
+.error-mode #dashboard{pointer-events:auto}
+.error-mode .metrics{opacity:1}
+@media(max-width:640px){.view-actions .button{flex:1;white-space:normal}.dispatch-row .dispatch-info{flex-basis:100%}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
