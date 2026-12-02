@@ -135,6 +135,7 @@ def send_data():
       
 @app.route("/api/app/<int:id_>",methods=["GET"])
 def get_app_data(id_):
+    connection = None
     one_bin ={
         }
     conn = get_db_connection()
@@ -204,6 +205,23 @@ def get_app_data(id_):
 
     finally:
         conn.close()        
+@app.route("/api/real_bin",methods=["GET"])
+def real_bin_data_get():
+
+    data = request.get_json()
+
+    if not isinstance(data, dict):
+        return jsonify({
+            "succes": False,
+            "message":"invalid request data"
+            }), 400
     
+    print(data)    
+    return jsonify({
+        "succes":True
+        }), 200
+
+
+
 if __name__ == "__main__":
     app.run(host = "0.0.0.0",port = "5000", debug=False)
