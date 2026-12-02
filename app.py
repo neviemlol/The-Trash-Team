@@ -109,15 +109,16 @@ def send_data():
                         
                         cursor.execute("""
                         UPDATE bins
-                        SET capacity = %s,
-                        status = %s
-                        WHERE bin_id = %s
-                    """, (
-                        value["fill_level"],
-                        value["full"],
-                        database_bin_id
-                    ))
-
+                            SET capacity = %s,
+                                status = %s,
+                                working_status = %s
+                            WHERE bin_id = %s
+                        """, (
+                            value["fill_level"],
+                            value["full"],
+                            value["status"],
+                            database_bin_id
+                        ))
                 connection.commit()
             return jsonify({"success": True}), 201
         
