@@ -1,6 +1,7 @@
 from flask import Flask, jsonify, request
 from db import get_db_connection
 
+
 app = Flask(__name__)
 
 @app.route("/")
@@ -70,13 +71,13 @@ def send_data():
                     
                     if key == "date":
                         continue
-                    simulated_bin_id = int(key)
+                    simulator_bin_id = int(key)
                     # checks if bin_id is already generated
                     cursor.execute(""" 
                     SELECT bin_id
                     FROM bins
-                    WHERE simulated_bin_id = %s
-                """, (simulated_bin_id,)
+                    WHERE simulator_bin_id = %s
+                """, (simulator_bin_id,)
                     )
                     existing_bin = cursor.fetchone()
 
@@ -91,10 +92,10 @@ def send_data():
                         
                         location_id = cursor.fetchone()[0]
                         cursor.execute("""
-                        INSERT INTO bins (simulated_bin_id,location_id,capacity,status)
+                        INSERT INTO bins (simulator_bin_id,location_id,capacity,status)
                         VALUES (%s,%s,%s,%s)
                         RETURNING bin_id
-                        """,(simulated_bin_id,location_id,value["fill_level"],value["full"])
+                        """,(simulator_bin_id,location_id,value["fill_level"],value["full"])
                         )
                         
                         database_bin_id = cursor.fetchone()[0]
@@ -132,7 +133,77 @@ def send_data():
             if connection is not None:
                 connection.close()
       
-   
+@app.route("/api/app/<int:id_>",methods=["GET"])
+def get_app_data(id_):
+    one_bin ={
+        }
+    conn = get_db_connection()
+    try:
+        with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+            
+            cursor.execute("""
+            SELECT *
+            FROM bins
+            WHERE simulated_bin_id = %s
+            """,(id_,)
+            )
+            
+            data_bins = cursor.fetchone()
+            if data_bins is None:
+                return jsonify({
+                    "succes":False,
+                    "message":"Bin not found"
+                    }),404
+
+            bin_id = data_bins["bin_id"]
+            location_id = data_bins["location_id"]
+            
+            cursor.execute("""
+            SELECT *
+            FROM locations
+            WHERE location_id = %s
+            """,(location_id,)
+            )
+
+            data_locations = cursor.fetchone()
+
+            cursor.execute("""
+            SELECT *
+            FROM collections
+            WHERE bin_id = %s
+            """,(bin_id,)
+            )
+
+            data_collections = cursor.fetchone()
+
+            one_bin["bin_id"] = id_
+            one_bin["capacity"] = data_bins["capacity"]
+            one_bin["status"] = data_bins["status"]
+            one_bin["collection_time"] = (
+                data_collections["collected_at"]
+                if data_collections else None
+                )
+            one_bin["location_name"] = data_locations["location_name"]
+            one_bin["latitude"] = data_locations["latitude"]
+            one_bin["longitude"] = data_locations["longitude"]
+
+            conn.close()
+            
+            return jsonify({
+                    "success": True,
+                    "data":one_bin
+                }), 200
+        
+    except Exception:
+        app.logger.exception("Error retrieving bin data")
+
+        return jsonify({
+            "success": False,
+            "message": "Internal server error"
+        }), 500
+
+    finally:
+        conn.close()        
     
 if __name__ == "__main__":
     app.run(host = "0.0.0.0",port = "5000", debug=False)
