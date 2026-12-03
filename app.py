@@ -206,7 +206,7 @@ def get_app_data(id_):
 
     finally:
         conn.close()        
-@app.route("/api/real_bin",methods=["GET"])
+@app.route("/api/real_bin",methods=["POST"])
 def real_bin_data_get():
 
     data = request.get_json()
