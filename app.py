@@ -1,6 +1,7 @@
 from flask import Flask, jsonify, request
 from db import get_db_connection
 from psycopg2.extras import RealDictCursor
+import random
 
 app = Flask(__name__)
 
@@ -206,21 +207,125 @@ def get_app_data(id_):
 
     finally:
         conn.close()        
-@app.route("/api/real_bin",methods=["POST"])
+@app.route("/api/real_bin", methods=["POST"])
 def real_bin_data_get():
 
-    data = request.get_json()
+    connection = None
+    data = request.get_json(silent=True)
 
+    # Check incoming data
     if not isinstance(data, dict):
         return jsonify({
-            "succes": False,
-            "message":"invalid request data"
+            "success": False,
+            "message": "Invalid request data"
+        }), 400
+
+    try:
+        # Get fill level from incoming JSON
+        fill_level = data.get("fill_level")
+
+        if not isinstance(fill_level, (int, float)) or isinstance(fill_level, bool):
+            return jsonify({
+                "success": False,
+                "message": "Invalid fill level"
             }), 400
-    
-    print(data)    
-    return jsonify({
-        "succes":True
+
+        if fill_level > 100:
+            return jsonify({
+                "success": False,
+                "message": "Fill level cannot be above 100"
+            }), 400
+
+        # Reserved ID for the real dumpster
+        simulated_bin_id = 1
+
+        # Generate random coordinates
+        x = random.uniform(-50, 50)
+        y = random.uniform(-50, 50)
+
+        # Determine bin status
+        if fill_level <= 70:
+            bin_status = "good"
+        elif fill_level < 100:
+            bin_status = "near_full"
+        else:
+            bin_status = "full"
+
+        connection = get_db_connection()
+
+        with connection.cursor() as cursor:
+
+            # Check if the real bin already exists
+            cursor.execute("""
+                SELECT bin_id
+                FROM bins
+                WHERE simulated_bin_id = %s
+            """, (simulated_bin_id,))
+
+            existing_bin = cursor.fetchone()
+
+            if existing_bin is None:
+
+                # Create location
+                cursor.execute("""
+                    INSERT INTO locations
+                    (location_name, latitude, longitude)
+                    VALUES (%s, %s, %s)
+                    RETURNING location_id
+                """, ("school", x, y))
+
+                location_id = cursor.fetchone()[0]
+
+                # Create bin
+                cursor.execute("""
+                    INSERT INTO bins
+                    (simulated_bin_id, location_id, capacity, status, working_status)
+                    VALUES (%s, %s, %s, %s, %s)
+                """, (
+                    simulated_bin_id,
+                    location_id,
+                    fill_level,
+                    bin_status,
+                    True
+                ))
+
+            else:
+
+                # Update existing bin
+                database_bin_id = existing_bin[0]
+
+                cursor.execute("""
+                    UPDATE bins
+                    SET capacity = %s,
+                        status = %s
+                    WHERE bin_id = %s
+                """, (
+                    fill_level,
+                    bin_status,
+                    database_bin_id
+                ))
+
+        connection.commit()
+
+        return jsonify({
+            "success": True,
+            "message": "Real bin data saved successfully",
         }), 200
+
+    except Exception:
+        app.logger.exception("Real bin database insert failed")
+
+        if connection is not None:
+            connection.rollback()
+
+        return jsonify({
+            "success": False,
+            "message": "Database insert failed"
+        }), 500
+
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 
