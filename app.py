@@ -212,6 +212,8 @@ def real_bin_data_get():
 
     connection = None
     data = request.get_json(silent=True)
+    print("Received data:", data)
+    print("Content-Type:", request.content_type)
 
     # Check incoming data
     if not isinstance(data, dict):
