@@ -1,0 +1,6 @@
+# Secrets (COLLECTOR_ADMIN_KEY, BINWISE_INGEST_TOKEN, ...) go here, never in git.
+.env.local
+# Dashboard demo state written by the server.
+.local/
+__pycache__/
+.venv/
