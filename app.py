@@ -1,11 +1,43 @@
 from flask import Flask, jsonify, request
 from db import get_db_connection
 from psycopg2.extras import RealDictCursor
+import os
 import random
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+import auth
+import dashboard
 
 app = Flask(__name__)
 
-@app.route("/")
+# Behind a reverse proxy, set TRUST_PROXY_HOPS=1 so rate limiting sees the
+# real client IP and secure cookies detect HTTPS.
+_proxy_hops = int(os.environ.get("TRUST_PROXY_HOPS", "0"))
+if _proxy_hops:
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=_proxy_hops, x_proto=_proxy_hops, x_host=_proxy_hops)
+
+# Sign-in/registration pages + API, and the dashboard (served from ./frontend).
+app.register_blueprint(auth.bp)
+app.register_blueprint(dashboard.bp)
+
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    )
+    if request.path.startswith("/api/auth/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+# Health check (was "/", which is now the dashboard / login redirect).
+@app.route("/api/health")
 def test():
     return jsonify({
         "succes":True
@@ -136,6 +168,7 @@ def send_data():
                 connection.close()
       
 @app.route("/api/app/<int:id_>",methods=["GET"])
+@auth.api_login_required
 def get_app_data(id_):
     connection = None
     one_bin ={

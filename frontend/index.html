@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#183c32"><title>Binwise · Neighborhood operations</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"><script type="module" src="/app.js"></script></head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Binwise overview"><span class="brand-mark" aria-hidden="true">▧</span> binwise</a>
+    <p class="eyebrow workspace-label" id="workspace-label">Operator workspace</p>
+    <nav aria-label="Main navigation">
+      <button class="nav active" data-view="overview" aria-current="page"><span aria-hidden="true">◫</span>Overview</button>
+      <button class="nav" data-view="directory"><span aria-hidden="true">▦</span>Bin directory</button>
+      <button class="nav" data-view="queue"><span aria-hidden="true">↗</span>Collection queue</button>
+      <button class="nav" data-view="health"><span aria-hidden="true">⌁</span>Sensor health</button>
+    </nav>
+    <div class="pilot"><span class="pilot-dot"></span><strong>Eindhoven pilot</strong><p>Strijp neighborhood</p><span class="demo-tag">Demo workspace</span></div>
+    <div class="sidebar-bottom">Intelligent bin network<br><span>Local prototype · v0.1</span></div>
+  </aside>
+  <main id="main" tabindex="-1">
+    <header class="page-header"><div><p class="eyebrow">Operations <span>/</span> Eindhoven</p><h1 id="page-title">A cleaner neighborhood, in view.</h1><p class="subtitle" id="page-subtitle">Know what needs collecting. Keep the rest moving.</p></div><div class="header-actions"><span class="account-name" id="account-name"></span><span class="badge neutral" id="session-state" role="status" hidden></span><button id="sign-out" class="button secondary" type="button">Sign out</button><button id="refresh" class="button secondary"><span aria-hidden="true">↻</span> Refresh readings</button></div></header>
+    <div class="demo-notice"><strong>Demo data</strong><span>Illustrative locations and sensor readings. No bins are connected.</span><span class="notice-label">Neighborhood pilot</span></div>
+    <div id="error" class="error" role="alert" hidden></div>
+    <div id="loading" class="loading" role="status">Loading neighborhood data…</div>
+    <div id="dashboard" hidden>
+      <section class="metrics" id="metrics" aria-label="Network summary"></section>
+      <section class="card view-panel" id="view-panel" aria-labelledby="view-panel-heading" hidden></section>
+      <div class="overview-grid" id="overview-grid">
+        <section class="card map-card" aria-labelledby="map-heading"><div class="section-heading"><div><p class="eyebrow">The neighborhood</p><h2 id="map-heading">Network overview</h2></div><span class="badge neutral">Strijp, Eindhoven</span></div><div class="map" id="map"><img src="/design/neighborhood.svg" alt="Illustrative street layout, not a navigation map"><div id="map-pins"></div><span class="map-note">Schematic · approximate locations</span></div><div class="legend"><span><i class="dot ready"></i>Pickup ready</span><span><i class="dot monitoring"></i>Monitoring</span><span><i class="dot stale"></i>Needs attention</span><span><i class="dot assigned"></i>In collection</span></div></section>
+        <section class="card pickup-card" aria-labelledby="pickup-heading"><div class="section-heading"><div><p class="eyebrow">Prioritize the next stop</p><h2 id="pickup-heading">Next for collection</h2></div><span class="queue-count" id="queue-count">0</span></div><p class="muted small">Fresh readings at or above 80% full</p><div id="pickup-list"></div><button id="select-ready" class="button primary wide">Select pickup-ready bins <span aria-hidden="true">↗</span></button><p class="caption">Creates a local demo dispatch. No crew is notified.</p></section>
+      </div>
+      <section class="card directory" aria-labelledby="directory-heading"><div class="section-heading directory-heading"><div><p class="eyebrow" id="directory-eyebrow">Your connected places · demo</p><h2 id="directory-heading">Bin directory</h2></div><div class="table-tools"><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search bin or location" aria-label="Search bin or location"></label><label class="sr-only" for="status-filter">Filter by status</label><select id="status-filter"><option value="all">All statuses</option><option value="ready">Pickup ready</option><option value="monitoring">Monitoring</option><option value="attention">Needs attention</option><option value="stale">Stale readings</option><option value="missing">No reading</option><option value="assigned">In collection</option><option value="collected">Collected</option></select></div></div>
+        <div class="table-wrap"><table><thead><tr><th class="check-cell"><span class="sr-only">Select for dispatch</span></th><th>Bin / location</th><th>Fill level</th><th>Last reading</th><th>Status</th><th><span class="sr-only">Details</span></th></tr></thead><tbody id="bin-rows"></tbody></table></div><div class="table-footer"><span id="result-count"></span><span>Stale after 30 min · Pickup threshold 80%</span></div>
+      </section>
+      <section class="card dispatch-card" id="dispatch-section" aria-labelledby="dispatch-heading"><div class="section-heading"><div><p class="eyebrow">Local workflow</p><h2 id="dispatch-heading">Demo dispatches</h2></div><span class="badge neutral">Saved on this computer</span></div><div id="dispatch-list"></div></section>
+      <footer class="page-footer"><span id="fetched-at"></span><span>Sensor integration pending · Demo readings retain their original timestamps</span></footer>
+    </div>
+  </main>
+  <div class="selection-bar" id="selection-bar" hidden><span><strong id="selected-count">0</strong> bins selected</span><button class="button secondary" id="clear-selection">Clear</button><button class="button primary" id="open-dispatch">Create demo dispatch ↗</button></div>
+  <dialog id="detail-dialog" aria-labelledby="detail-title"><div id="detail-content"></div><form method="dialog"><button class="button secondary wide">Close details</button></form></dialog>
+  <dialog id="dispatch-dialog" aria-labelledby="dispatch-title"><p class="eyebrow">Demo collection workflow</p><h2 id="dispatch-title">Create a dispatch</h2><p class="muted">Assign the selected bins to a demo crew. This stays on this computer.</p><div id="dispatch-summary" class="dispatch-summary"></div><form id="dispatch-form"><label for="crew">Demo crew</label><select id="crew" required></select><p class="caption">Readings are checked again before assignment. Stale or already assigned bins cannot be dispatched.</p><div class="dialog-actions"><button type="button" class="button secondary" id="cancel-dispatch">Cancel</button><button class="button primary" type="submit" id="confirm-dispatch">Create demo dispatch</button></div><p id="dispatch-error" class="inline-error" role="alert"></p></form></dialog>
+  <dialog id="dispatch-detail-dialog" aria-labelledby="dispatch-detail-title"><div id="dispatch-detail-content"></div><p id="completion-error" class="inline-error" role="alert"></p><form method="dialog"><button class="button secondary wide">Close dispatch</button></form></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript>This app needs JavaScript. Enable JavaScript to view the dashboard.</noscript>
+</body></html>

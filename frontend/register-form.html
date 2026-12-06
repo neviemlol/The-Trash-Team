@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#183c32"><title>Create an account · Binwise</title><link rel="icon" href="/assets/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/auth.css"><script type="module" src="/auth.js"></script></head>
+<body class="auth-page">
+  <main class="auth-main" id="main">
+    <div class="auth-card">
+      <a class="auth-brand" href="/login"><span aria-hidden="true">▧</span> binwise</a>
+      <h1 id="register-title">Create an account</h1>
+      <p class="muted" id="register-intro">All fields are required.</p>
+      <form id="register-form" class="auth-form" novalidate>
+        <label for="firstName">First Name</label>
+        <input id="firstName" name="firstName" autocomplete="given-name" maxlength="100" required aria-describedby="firstName-error">
+        <p class="field-error" id="firstName-error"></p>
+
+        <label for="lastName">Last Name</label>
+        <input id="lastName" name="lastName" autocomplete="family-name" maxlength="100" required aria-describedby="lastName-error">
+        <p class="field-error" id="lastName-error"></p>
+
+        <label for="email">Email</label>
+        <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required aria-describedby="email-error">
+        <p class="field-error" id="email-error"></p>
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" required aria-describedby="password-rules password-error">
+        <ul class="password-rules" id="password-rules" aria-label="Password requirements">
+          <li data-rule="length"><span class="rule-mark" aria-hidden="true"></span>At least 10 characters<span class="sr-only rule-state"> (not met)</span></li>
+          <li data-rule="upper"><span class="rule-mark" aria-hidden="true"></span>At least one uppercase letter<span class="sr-only rule-state"> (not met)</span></li>
+          <li data-rule="digits"><span class="rule-mark" aria-hidden="true"></span>At least two digits (0–9)<span class="sr-only rule-state"> (not met)</span></li>
+          <li data-rule="special"><span class="rule-mark" aria-hidden="true"></span>At least one special character, such as !, @, or #<span class="sr-only rule-state"> (not met)</span></li>
+        </ul>
+        <p class="field-error" id="password-error" aria-live="polite"></p>
+
+        <div id="admin-key-group" hidden>
+          <label for="adminKey">Admin Key</label>
+          <input id="adminKey" name="adminKey" type="password" autocomplete="off" aria-describedby="adminKey-hint adminKey-error">
+          <p class="caption" id="adminKey-hint">Provided by your collection service administrator.</p>
+          <p class="field-error" id="adminKey-error"></p>
+        </div>
+
+        <p id="form-error" class="inline-error" role="alert"></p>
+        <button class="button primary wide" type="submit" id="register-submit">Create account</button>
+      </form>
+      <p class="auth-switch"><a href="/register">Choose a different account type</a> · <a href="/login">Sign in</a></p>
+    </div>
+  </main>
+  <noscript>This page needs JavaScript to create an account.</noscript>
+</body></html>
