@@ -142,7 +142,7 @@ function initRegister(form) {
 
     button.disabled = true;
     try {
-      const { ok, status, data } = await postJson('/api/auth/register', { accountType: type, ...values }, {credentials: 'omit'});
+      const { ok, status, data } = await postJson(REGISTER_URL), { accountType: type, ...values }, {credentials: 'omit'});
       if (ok) {
         window.location.assign(data.redirect || '/login?registered=1');
         return;
