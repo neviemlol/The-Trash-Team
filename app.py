@@ -374,7 +374,7 @@ def register():
                             )
             conn.commit()
         return jsonify({"success": True}), 201
-    
+     
     except Exception:
             app.logger.exception("Insert into bins failed")
             if conn is not None:
@@ -383,7 +383,7 @@ def register():
                     "success": False,
                     "message": "Database insert failed. Check the Flask terminal."
                 }), 500
-        finally:
+    finally:
             if conn is not None:
                 conn.close()
 
