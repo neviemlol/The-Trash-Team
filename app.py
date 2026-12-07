@@ -239,7 +239,7 @@ def real_bin_data_get():
                 "message": "Invalid fill level"
             }), 400
  
-        if fill_level < 0:
+        if fill_level < -1:
             return jsonify({
                 "success": False,
                 "message": "Fill level cannot be below 0"
