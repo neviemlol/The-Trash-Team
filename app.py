@@ -354,14 +354,14 @@ def real_bin_data_get():
 
 @app.route("/api/register/", methods=["POST"])
 def register():
-    
+    data = request.get_json()
     if not isinstance(data, dict):
         return jsonify({
             "success": False,
             "message": "Invalid request data"
         }), 400
     
-    data = request.get_json()
+    
     full_name = data["firstName"]+"_"+data["lastName"]
     try:
         conn = get_db_connection()
