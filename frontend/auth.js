@@ -11,12 +11,12 @@ export const PASSWORD_RULES = [
   { key: 'special', label: 'At least one special character, such as !, @, or #', test: p => /[^\p{L}\p{N}\s]/u.test(p) }
 ];
 
-async function postJson(path, body) {
+async function postJson(path, body, { credentials = 'same-origin' } = {}) {
   const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    credentials: 'same-origin',
+    credentials,
     signal: AbortSignal.timeout(15000)
   });
   let data = {};
@@ -25,7 +25,7 @@ async function postJson(path, body) {
 }
 
 const networkMessage = 'Could not reach the server. Check your connection and try again.';
-
+const REGISTER_URL = 'http://10.61.1.89:5000/api/register';
 // ---------------------------------------------------------------- sign in
 
 function initLogin(form) {
@@ -142,7 +142,7 @@ function initRegister(form) {
 
     button.disabled = true;
     try {
-      const { ok, status, data } = await postJson('/api/auth/register', { accountType: type, ...values });
+      const { ok, status, data } = await postJson('/api/auth/register', { accountType: type, ...values }, {credentials: 'omit'});
       if (ok) {
         window.location.assign(data.redirect || '/login?registered=1');
         return;
