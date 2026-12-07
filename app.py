@@ -354,7 +354,7 @@ def real_bin_data_get():
 
 @app.route("/api/register/",methods=["POST"])
 def register():
-    data = request.get_jason()
+    data = request.get_json()
 
     print(data) 
  
