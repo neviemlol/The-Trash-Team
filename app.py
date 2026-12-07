@@ -354,15 +354,39 @@ def real_bin_data_get():
 
 @app.route("/api/register/", methods=["POST"])
 def register():
-
+    
+    if not isinstance(data, dict):
+        return jsonify({
+            "success": False,
+            "message": "Invalid request data"
+        }), 400
+    
     data = request.get_json()
+    full_name = data["firstName"]+"_"+data["lastName"]
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cursor:
 
-    print("Received data:", data)
+            cursor.execute("""
+                            INSERT INTO users (name,email,password,role)
+                            VALUES (%s,%s,%s,%s)
+                            """,(full_name,data["email"],data["password"],data["role"])
+                            )
+            conn.commit()
+        return jsonify({"success": True}), 201
+    
+    except Exception:
+            app.logger.exception("Insert into bins failed")
+            if conn is not None:
+                conn.rollback()
+            return jsonify({
+                    "success": False,
+                    "message": "Database insert failed. Check the Flask terminal."
+                }), 500
+        finally:
+            if conn is not None:
+                conn.close()
 
-    return jsonify({
-        "success": True,
-        "message": "Register endpoint reached"
-    }), 200
  
 if __name__ == "__main__":
     app.run(host = "0.0.0.0",port = "5000", debug=False)
