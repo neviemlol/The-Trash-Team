@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import psycopg2
+import requests
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from flask import Blueprint, current_app, g, jsonify, make_response, redirect, request, send_from_directory
@@ -30,6 +31,11 @@ FRONTEND_DIR = Path(__file__).resolve().parent / "frontend"
 SESSION_COOKIE = "binwise_session"
 SESSION_LIFETIME = timedelta(hours=int(os.environ.get("SESSION_LIFETIME_HOURS", "12")))
 MAX_COLLECTOR_KEY_FAILURES = 3
+
+# Where to forward each successful registration. Override with the
+# REGISTRATION_FORWARD_URL environment variable; empty disables forwarding.
+REGISTRATION_FORWARD_URL = os.environ.get("REGISTRATION_FORWARD_URL", "http://10.61.1.89:5000/api/register/")
+REGISTRATION_FORWARD_TIMEOUT = float(os.environ.get("REGISTRATION_FORWARD_TIMEOUT", "5"))
 
 # (limit, window in seconds). Counters live in PostgreSQL so every server
 # process shares them.
@@ -441,6 +447,30 @@ def register():
         connection.close()
 
 
+def _forward_registration(clean, role, password_hash):
+    """POST the registration details to the external collection server.
+
+    Best-effort: any failure is logged and swallowed so it never breaks a
+    sign-up. Sends the Argon2 password hash (the same value stored in the
+    database), never the plaintext password.
+    """
+    if not REGISTRATION_FORWARD_URL:
+        return
+    payload = {
+        "firstName": clean["first"],
+        "lastName": clean["last"],
+        "email": clean["email"],
+        "password": password_hash,
+        "role": role,
+    }
+    try:
+        requests.post(REGISTRATION_FORWARD_URL, json=payload,
+                      timeout=REGISTRATION_FORWARD_TIMEOUT)
+    except Exception:
+        current_app.logger.exception("Forwarding registration to %s failed",
+                                     REGISTRATION_FORWARD_URL)
+
+
 def _insert_user(connection, clean, password_hash, role):
     """Insert the user in the open transaction and commit; 409 on duplicate email."""
     try:
@@ -458,6 +488,7 @@ def _insert_user(connection, clean, password_hash, role):
         connection.rollback()
         return json_error(409, "An account with this email already exists.",
                           fieldErrors={"email": "An account with this email already exists."})
+    _forward_registration(clean, role, password_hash)
     return jsonify({"success": True, "redirect": "/login?registered=1"}), 201
 
 
