@@ -430,8 +430,8 @@ def register():
 
         password_hash = password_hasher.hash(clean["password"])
 
-        if account_type == "citizen":
-            return _insert_user(connection, clean, password_hash, "citizen")
+        if account_type == "resident":
+            return _insert_user(connection, clean, password_hash, "resident")
         return _register_collector(connection, clean, password_hash)
     except Exception:
         connection.rollback()
