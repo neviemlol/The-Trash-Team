@@ -25,7 +25,7 @@ async function postJson(path, body, { credentials = 'same-origin' } = {}) {
 }
 
 const networkMessage = 'Could not reach the server. Check your connection and try again.';
-const REGISTER_URL = "http://10.61.1.89:5000/api/register"
+const REGISTER_URL = "http://10.61.1.89:5000/api/register/"
 // ---------------------------------------------------------------- sign in
 
 function initLogin(form) {
