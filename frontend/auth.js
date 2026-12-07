@@ -25,7 +25,7 @@ async function postJson(path, body, { credentials = 'same-origin' } = {}) {
 }
 
 const networkMessage = 'Could not reach the server. Check your connection and try again.';
-const REGISTER_URL = 'http://10.61.1.89:5000/api/register';
+const REGISTER_URL = '/api/register';
 // ---------------------------------------------------------------- sign in
 
 function initLogin(form) {
@@ -49,7 +49,7 @@ function initLogin(form) {
     }
     button.disabled = true;
     try {
-      const { ok, data } = await postJson('/api/auth/login', { email, password });
+      const { ok, data } = await postJson('/api/login', { email, password });
       if (ok) {
         window.location.replace(data.redirect || '/');
         return;
@@ -142,7 +142,7 @@ function initRegister(form) {
 
     button.disabled = true;
     try {
-      const { ok, status, data } = await postJson(REGISTER_URL), { accountType: type, ...values }, {credentials: 'omit'});
+            const { ok, status, data } = await postJson(REGISTER_URL, { accountType: type, ...values });
       if (ok) {
         window.location.assign(data.redirect || '/login?registered=1');
         return;
