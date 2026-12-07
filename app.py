@@ -351,7 +351,12 @@ def real_bin_data_get():
     finally:
         if connection is not None:
             connection.close()
- 
+
+@app.route("/api/register/",methods=["POST"])
+def register():
+    data = request.get_jason()
+
+    print(data) 
  
 if __name__ == "__main__":
     app.run(host = "0.0.0.0",port = "5000", debug=False)
