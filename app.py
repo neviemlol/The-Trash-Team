@@ -352,11 +352,17 @@ def real_bin_data_get():
         if connection is not None:
             connection.close()
 
-@app.route("/api/register/",methods=["POST"])
+@app.route("/api/register/", methods=["POST"])
 def register():
+
     data = request.get_json()
 
-    print(data) 
+    print("Received data:", data)
+
+    return jsonify({
+        "success": True,
+        "message": "Register endpoint reached"
+    }), 200
  
 if __name__ == "__main__":
     app.run(host = "0.0.0.0",port = "5000", debug=False)
