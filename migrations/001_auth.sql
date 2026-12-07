@@ -5,7 +5,7 @@
 -- Existing rows keep their user_id, email, password_hash and name.
 -- Apply with:  python migrate.py   (runs inside one transaction)
 
--- 1. users: first/last name, citizen role, case-insensitive unique email ----
+-- 1. users: first/last name, resident role, case-insensitive unique email ----
 
 ALTER TABLE public.users
     ADD COLUMN IF NOT EXISTS first_name varchar(100),
@@ -19,11 +19,11 @@ UPDATE public.users
        last_name  = btrim(substr(btrim(name), length(split_part(btrim(name), ' ', 1)) + 1))
  WHERE first_name IS NULL OR last_name IS NULL;
 
--- The app calls ordinary users "citizens"; the old schema called them "residents".
+-- Ordinary users have the "resident" role.
 ALTER TABLE public.users DROP CONSTRAINT IF EXISTS users_role_check;
-UPDATE public.users SET role = 'citizen' WHERE role = 'resident';
+UPDATE public.users SET role = 'resident' WHERE role = 'citizen';
 ALTER TABLE public.users
-    ADD CONSTRAINT users_role_check CHECK (role IN ('citizen', 'collector'));
+    ADD CONSTRAINT users_role_check CHECK (role IN ('resident', 'collector'));
 
 -- The app stores emails trimmed and lower-cased. Older rows may differ in case,
 -- so uniqueness is also enforced on lower(email). If two existing rows differ

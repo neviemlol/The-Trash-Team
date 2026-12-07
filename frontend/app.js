@@ -150,7 +150,7 @@ function openDispatch(){
 $('#refresh').onclick=()=>load(true);
 function showAccount(user) {
   if (!user) return;
-  const role = user.role === 'collector' ? 'Collector' : 'Citizen';
+  const role = user.role === 'collector' ? 'Collector' : 'Resident';
   $('#workspace-label').textContent = `${role} workspace`;
   $('#account-name').textContent = `${user.firstName} ${user.lastName}`;
   $('#session-state').textContent = `${role} account`;

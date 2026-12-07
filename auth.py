@@ -1,6 +1,6 @@
 """Sign-in, registration and server-side sessions backed by PostgreSQL.
 
-Pages:  GET  /login, /register, /register/citizen, /register/collector
+Pages:  GET  /login, /register, /register/resident, /register/collector
 API:    POST /api/auth/login, /api/auth/register, /api/auth/logout
         GET  /api/auth/me
 Helpers used by other blueprints: current_user(), page_login_required,
@@ -309,7 +309,7 @@ def register_choice_page():
     return _signed_out_page("register.html")
 
 
-@bp.get("/register/citizen")
+@bp.get("/register/resident")
 @bp.get("/register/collector")
 def register_form_page():
     return _signed_out_page("register-form.html")
@@ -418,8 +418,8 @@ def register():
     if data is None:
         return json_error(400, "Invalid request.")
     account_type = data.get("accountType")
-    if account_type not in ("citizen", "collector"):
-        return json_error(400, "Choose a citizen or collector account.")
+    if account_type not in ("resident", "collector"):
+        return json_error(400, "Choose a resident or collector account.")
 
     clean, field_errors, missing_rules = validate_registration(data, account_type)
 
@@ -436,8 +436,8 @@ def register():
 
         password_hash = password_hasher.hash(clean["password"])
 
-        if account_type == "citizen":
-            return _insert_user(connection, clean, password_hash, "citizen")
+        if account_type == "resident":
+            return _insert_user(connection, clean, password_hash, "resident")
         return _register_collector(connection, clean, password_hash)
     except Exception:
         connection.rollback()

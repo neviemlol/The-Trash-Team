@@ -91,9 +91,9 @@ function setFieldError(name, message, invalid = Boolean(message)) {
 }
 
 function initRegister(form) {
-  const type = window.location.pathname.endsWith('/collector') ? 'collector' : 'citizen';
+  const type = window.location.pathname.endsWith('/collector') ? 'collector' : 'resident';
   const fields = ['firstName', 'lastName', 'email', 'password', ...(type === 'collector' ? ['adminKey'] : [])];
-  const label = type === 'collector' ? 'collector' : 'citizen';
+  const label = type === 'collector' ? 'collector' : 'resident';
   document.title = `Create a ${label} account · Binwise`;
   $('#register-title').textContent = `Create a ${label} account`;
   $('#register-submit').textContent = `Create ${label} account`;
