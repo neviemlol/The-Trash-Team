@@ -254,14 +254,20 @@ def with_live_readings(bins):
                 """
                 SELECT b.capacity,
                        (SELECT max(m.measured_at) FROM measurements m WHERE m.bin_id = b.bin_id)
-                           AT TIME ZONE current_setting('TimeZone')
+                           AT TIME ZONE current_setting('TimeZone'),
+                       b.status
                   FROM bins b
                  WHERE b.simulated_bin_id = %s
                 """,
                 (REAL_BIN["simulated_bin_id"],),
             )
             row = cursor.fetchone()
-        if row and row[1] is not None:
+        if row and row[2] == "sensor_error":
+            # The sensor sent -1: show "No reading" until a valid reading arrives.
+            target["fill"] = None
+            target["sensorError"] = True
+            target["observedAt"] = iso(row[1]) if row[1] is not None else None
+        elif row and row[1] is not None:
             target["fill"] = row[0]
             target["observedAt"] = iso(row[1])
             # A reading newer than the confirmed collection ends "collected",

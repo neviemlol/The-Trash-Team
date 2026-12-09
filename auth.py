@@ -447,6 +447,12 @@ def register():
         connection.close()
 
 
+def collector_signature(admin_key, email, role, password_hash):
+    """HMAC-SHA256 over a forwarded account, keyed with COLLECTOR_ADMIN_KEY."""
+    message = "\n".join((email, role, password_hash)).encode("utf-8")
+    return hmac.new(admin_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
 def _forward_registration(clean, role, password_hash):
     """POST the registration details to the external collection server.
 
@@ -463,9 +469,20 @@ def _forward_registration(clean, role, password_hash):
         "password": password_hash,
         "role": role,
     }
+    # The receiving /api/register/ requires the shared ingestion key. For a
+    # collector it also requires proof that the admin key was checked here:
+    # an HMAC of this exact account made with COLLECTOR_ADMIN_KEY (the key
+    # itself is never sent).
+    headers = {"Authorization": "Bearer " + os.environ.get("BINWISE_INGEST_TOKEN", "")}
+    if role == "collector":
+        headers["X-Collector-Signature"] = collector_signature(
+            os.environ.get("COLLECTOR_ADMIN_KEY", ""), clean["email"], role, password_hash)
     try:
-        requests.post(REGISTRATION_FORWARD_URL, json=payload,
-                      timeout=REGISTRATION_FORWARD_TIMEOUT)
+        response = requests.post(REGISTRATION_FORWARD_URL, json=payload, headers=headers,
+                                 timeout=REGISTRATION_FORWARD_TIMEOUT)
+        if response.status_code >= 400:
+            current_app.logger.warning("Forwarding registration to %s was refused (HTTP %s)",
+                                       REGISTRATION_FORWARD_URL, response.status_code)
     except Exception:
         current_app.logger.exception("Forwarding registration to %s failed",
                                      REGISTRATION_FORWARD_URL)

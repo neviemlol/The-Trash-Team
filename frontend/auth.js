@@ -11,12 +11,12 @@ export const PASSWORD_RULES = [
   { key: 'special', label: 'At least one special character, such as !, @, or #', test: p => /[^\p{L}\p{N}\s]/u.test(p) }
 ];
 
-async function postJson(path, body) {
+async function postJson(path, body, { credentials = 'same-origin' } = {}) {
   const response = await fetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    credentials: 'same-origin',
+    credentials,
     signal: AbortSignal.timeout(15000)
   });
   let data = {};

@@ -3,6 +3,10 @@ from db import get_db_connection
 from psycopg2.extras import RealDictCursor
 import hmac
 import os
+
+import argon2
+import psycopg2
+import psycopg2.errors
 import random
 from datetime import datetime
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -345,10 +349,15 @@ def real_bin_data_get():
                 "message": "Fill level cannot exceed 100"
             }), 400
 
-        if fill_level < 0:
+        # The sensor sends -1 when it cannot measure. That is recorded as a
+        # sensor error (the bin shows "No reading"); -1 is never stored as a
+        # fill level and the last real fill level is kept.
+        sensor_error = fill_level == -1
+
+        if fill_level < 0 and not sensor_error:
             return jsonify({
                 "success": False,
-                "message": "Fill level cannot be negative"
+                "message": "Fill level cannot be negative (use -1 for a sensor error)"
             }), 400
 
         # Reserved ID
@@ -360,7 +369,9 @@ def real_bin_data_get():
         y = dashboard.REAL_BIN["lng"]
 
         # Determine fill status
-        if fill_level <= 70:
+        if sensor_error:
+            bin_status = "sensor_error"
+        elif fill_level <= 70:
             bin_status = "good"
         elif fill_level < 100:
             bin_status = "near_full"
@@ -401,9 +412,9 @@ def real_bin_data_get():
                 """, (
                     simulated_bin_id,
                     location_id,
-                    fill_level,
+                    0 if sensor_error else fill_level,
                     bin_status,
-                    bool(bin_data.get("status", True))
+                    False if sensor_error else bool(bin_data.get("status", True))
                 ))
 
                 database_bin_id = cursor.fetchone()[0]
@@ -419,25 +430,35 @@ def real_bin_data_get():
                     WHERE location_id = %s
                 """, (location_name, x, y, existing_bin[1]))
 
-                # Update existing bin
-                cursor.execute("""
-                    UPDATE bins
-                    SET capacity = %s,
-                        status = %s,
-                        working_status = %s
-                    WHERE bin_id = %s
-                """, (
-                    fill_level,
-                    bin_status,
-                    bool(bin_data.get("status", True)),
-                    database_bin_id
-                ))
+                if sensor_error:
+                    # Keep the last real fill level; mark the sensor faulty
+                    cursor.execute("""
+                        UPDATE bins
+                        SET status = %s,
+                            working_status = FALSE
+                        WHERE bin_id = %s
+                    """, (bin_status, database_bin_id))
+                else:
+                    # Update existing bin
+                    cursor.execute("""
+                        UPDATE bins
+                        SET capacity = %s,
+                            status = %s,
+                            working_status = %s
+                        WHERE bin_id = %s
+                    """, (
+                        fill_level,
+                        bin_status,
+                        bool(bin_data.get("status", True)),
+                        database_bin_id
+                    ))
 
-            # Record when this reading arrived (shown on the dashboard)
-            cursor.execute("""
-                INSERT INTO measurements (bin_id, fill_level)
-                VALUES (%s, %s)
-            """, (database_bin_id, int(round(fill_level))))
+            if not sensor_error:
+                # Record when this reading arrived (shown on the dashboard)
+                cursor.execute("""
+                    INSERT INTO measurements (bin_id, fill_level)
+                    VALUES (%s, %s)
+                """, (database_bin_id, int(round(fill_level))))
 
         connection.commit()
 
@@ -448,7 +469,7 @@ def real_bin_data_get():
 
         return jsonify({
             "success": True,
-            "message": "Real bin data saved",
+            "message": "Sensor error recorded" if sensor_error else "Real bin data saved",
             "bin_id": simulated_bin_id,
             "fill_level": fill_level,
             "status": bin_status
@@ -469,6 +490,102 @@ def real_bin_data_get():
         if connection is not None:
             connection.close()
 
+
+
+@app.route("/api/register/", methods=["POST"])
+def register():
+    """Receives registrations forwarded by another Binwise server
+    (auth._forward_registration). Server-to-server only; people sign up
+    through /register.
+
+    - Requires the shared ingestion key (Authorization: Bearer ...).
+    - "password" must be an Argon2 hash; plain passwords are refused.
+    - A collector also needs X-Collector-Signature: an HMAC of the account
+      made with COLLECTOR_ADMIN_KEY, proving the sending server checked the
+      admin key (the key itself is never sent).
+    """
+    denied = require_ingest_key()
+    if denied:
+        return denied
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({
+            "success": False,
+            "message": "Invalid request data"
+        }), 400
+
+    first_name = auth._clean_name(data.get("firstName"))
+    last_name = auth._clean_name(data.get("lastName"))
+    email = auth.normalize_email(data.get("email"))
+    role = data.get("role")
+    password_hash = data.get("password")
+
+    problems = []
+    if not first_name or not last_name or len(first_name) > 100 or len(last_name) > 100:
+        problems.append("firstName and lastName are required (at most 100 characters)")
+    if len(email) > 254 or not auth.EMAIL_RE.match(email):
+        problems.append("a valid email is required")
+    if role not in ("resident", "collector"):
+        problems.append("role must be 'resident' or 'collector'")
+    try:
+        if not isinstance(password_hash, str) or len(password_hash) > 512:
+            raise argon2.exceptions.InvalidHashError
+        argon2.extract_parameters(password_hash)
+    except argon2.exceptions.InvalidHashError:
+        problems.append("password must be an Argon2 hash; plain passwords are not accepted")
+    if problems:
+        return jsonify({
+            "success": False,
+            "message": "; ".join(problems)
+        }), 400
+
+    if role == "collector":
+        admin_key = os.environ.get("COLLECTOR_ADMIN_KEY", "")
+        if not admin_key:
+            return jsonify({
+                "success": False,
+                "message": "Collector registration is not configured on this server."
+            }), 503
+        supplied = request.headers.get("X-Collector-Signature", "")
+        expected = auth.collector_signature(admin_key, email, role, password_hash)
+        if not hmac.compare_digest(supplied.encode(), expected.encode()):
+            return jsonify({
+                "success": False,
+                "message": "Collector accounts need a valid admin-key signature."
+            }), 403
+
+    conn = None
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cursor:
+            cursor.execute("""
+                INSERT INTO users (name, first_name, last_name, email, password_hash, role)
+                VALUES (%s, %s, %s, %s, %s, %s)
+            """, ((first_name + " " + last_name)[:100], first_name, last_name,
+                  email, password_hash, role))
+        conn.commit()
+        return jsonify({"success": True}), 201
+
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        return jsonify({
+            "success": False,
+            "message": "An account with this email already exists."
+        }), 409
+
+    except Exception:
+        app.logger.exception("Insert into users failed")
+        if conn is not None:
+            conn.rollback()
+        return jsonify({
+            "success": False,
+            "message": "Database insert failed. Check the Flask terminal."
+        }), 500
+
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 if __name__ == "__main__":
