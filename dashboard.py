@@ -5,7 +5,9 @@ Signed-in only:  GET /, GET /api/bootstrap, POST /api/dispatches,
                  POST /api/dispatches/<id>/complete
 Sensor ingestion (unchanged auth: Authorization: Bearer $BINWISE_INGEST_TOKEN):
                  POST /api/readings
-Demo bins and dispatches are still kept in .local/demo-state.json, as before.
+Demo bins and dispatches are kept in .local/demo-state-v2.json. The live
+sensor bin (REAL_BIN) is shown alongside them; its fill level and reading time
+come from PostgreSQL (bins / measurements), written by POST /api/real_bin.
 """
 import copy
 import hmac
@@ -19,13 +21,31 @@ from pathlib import Path
 
 from flask import Blueprint, abort, current_app, jsonify, request, send_from_directory
 
+from db import get_db_connection
 from auth import (FRONTEND_DIR, api_login_required, current_user, json_error,
                   page_login_required, public_user, require_csrf, send_page)
 
 bp = Blueprint("dashboard", __name__)
 
 DATA_DIR = Path(__file__).resolve().parent / ".local"
-STATE_FILE = DATA_DIR / "demo-state.json"
+# v2: bins moved to the Rachelsmolen map. The old demo-state.json is left untouched.
+STATE_FILE = DATA_DIR / "demo-state-v2.json"
+
+# Area drawn in frontend/design/neighborhood.svg (OpenStreetMap data, (c)
+# OpenStreetMap contributors). Pins are placed by projecting lat/lng into it.
+MAP_BOUNDS = {"south": 51.449085, "west": 5.472308, "north": 51.453469, "east": 5.486723}
+
+# The physical sensor bin. Its readings arrive at POST /api/real_bin and are
+# stored under bins.simulated_bin_id = REAL_BIN["simulated_bin_id"]. That id is
+# kept outside the simulator's range (it numbers its bins 1, 2, 3, ...) so the
+# two never write to the same row; /api/send rejects it.
+REAL_BIN = {
+    "id": "BIN-R10",
+    "simulated_bin_id": int(os.environ.get("REAL_BIN_DB_ID", "1000")),
+    "location": os.environ.get("REAL_BIN_NAME", "Fontys R10, Rachelsmolen"),
+    "lat": float(os.environ.get("REAL_BIN_LAT", "51.451276788187926")),
+    "lng": float(os.environ.get("REAL_BIN_LNG", "5.479515192692792")),
+}
 
 PICKUP_THRESHOLD = 80
 STALE_AFTER = timedelta(minutes=30)
@@ -69,22 +89,50 @@ def parse_iso(value):
     return dt if dt.tzinfo else None
 
 
+def map_position(lat, lng):
+    """Percent position (x from the left, y from the top) of lat/lng on the map."""
+    b = MAP_BOUNDS
+    x = (lng - b["west"]) / (b["east"] - b["west"]) * 100
+    y = (b["north"] - lat) / (b["north"] - b["south"]) * 100
+    return round(min(max(x, 0.0), 100.0), 2), round(min(max(y, 0.0), 100.0), 2)
+
+
+def real_bin_entry():
+    x, y = map_position(REAL_BIN["lat"], REAL_BIN["lng"])
+    return {
+        "id": REAL_BIN["id"], "location": REAL_BIN["location"], "fill": None, "observedAt": None,
+        "x": x, "y": y, "lat": REAL_BIN["lat"], "lng": REAL_BIN["lng"],
+        "wasteType": "Mixed waste", "source": "sensor", "collection": "none", "dispatchId": None,
+    }
+
+
 def demo_bins(now=None):
     now = now or utcnow()
+    # Illustrative bins on real streets around the Rachelsmolen campus.
     rows = [
-        ["Strijpsestraat", 94, 2, 21, 28], ["Sint Trudoplein", 42, 4, 13, 58],
-        ["Glaslaan", 64, 120, 77, 35], ["Philitelaan", 88, 2, 44, 61],
-        ["Kastanjelaan", None, None, 33, 84], ["Schootsestraat", 31, 8, 9, 79],
-        ["Leidingstraat", 58, 6, 54, 27], ["Klokgebouw", 71, 3, 85, 18],
-        ["Torenallee", 82, 2, 64, 19], ["Ketelhuisplein", 41, 5, 74, 78],
-        ["Beukenlaan", 22, 9, 90, 57], ["Essenstraat", 86, 5, 56, 85],
+        ["Onze Lieve Vrouwestraat", 94, 2, 51.452677, 5.483280],
+        ["John F. Kennedylaan", 42, 4, 51.450141, 5.483184],
+        ["Pastoriestraat", 64, 120, 51.452818, 5.476152],
+        ["Rachelsmolen", 88, 2, 51.451012, 5.478379],
+        ["Veldmaarschalk Montgomerylaan", None, None, 51.451943, 5.477703],
+        ["Loondermolen", 31, 8, 51.450238, 5.479139],
+        ["Looierstraat", 58, 6, 51.451225, 5.476357],
+        ["Verwerstraat", 71, 3, 51.450411, 5.473459],
+        ["Opwettensemolen", 82, 2, 51.449980, 5.477980],
+        ["Venbergsemolen", 41, 5, 51.449787, 5.481994],
+        ["Bakkerstraat", 22, 9, 51.451485, 5.475040],
+        ["Visserstraat", 86, 5, 51.450367, 5.475123],
     ]
     bins = []
-    for i, (location, fill, minutes, x, y) in enumerate(rows):
+    for i, (location, fill, minutes, lat, lng) in enumerate(rows):
+        x, y = map_position(lat, lng)
         bins.append({
             "id": "BIN-%03d" % (i + 1), "location": location, "fill": fill,
             "observedAt": None if minutes is None else iso(now - timedelta(minutes=minutes)),
-            "x": x, "y": y, "lat": 51.444 + (100 - y) * 0.00006, "lng": 5.447 + x * 0.00009,
+            # Demo readings stay this many minutes old (see with_demo_ages), so
+            # the demo doesn't go stale 30 minutes after the state file is made.
+            "ageMinutes": minutes,
+            "x": x, "y": y, "lat": lat, "lng": lng,
             "wasteType": "Mixed waste" if i % 3 == 0 else "Paper" if i % 3 == 1 else "Packaging",
             "source": "demo", "collection": "assigned" if i == 11 else "none",
             "dispatchId": "DSP-DEMO-001" if i == 11 else None,
@@ -145,7 +193,7 @@ _state = None
 
 
 def _initial_state():
-    return {"bins": demo_bins(), "dispatches": [{
+    return {"bins": [real_bin_entry()] + demo_bins(), "dispatches": [{
         "id": "DSP-DEMO-001", "binIds": ["BIN-012"], "crew": CREWS[0],
         "createdAt": iso(utcnow()), "status": "assigned"}]}
 
@@ -158,7 +206,78 @@ def _load():
             _state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         except FileNotFoundError:
             _state = _initial_state()
+        defaults = {b["id"]: b for b in demo_bins()}
+        for b in _state["bins"]:
+            if b.get("source") == "demo" and "ageMinutes" not in b and b["id"] in defaults:
+                b["ageMinutes"] = defaults[b["id"]]["ageMinutes"]
+        # Keep the sensor bin's name and position in step with REAL_BIN.
+        entry = next((b for b in _state["bins"] if b["id"] == REAL_BIN["id"]), None)
+        fresh = real_bin_entry()
+        if entry is None:
+            _state["bins"].insert(0, fresh)
+        else:
+            entry.update({k: fresh[k] for k in ("location", "x", "y", "lat", "lng", "source")})
     return _state
+
+
+_live_warning_logged = False
+
+
+def with_demo_ages(bins, now=None):
+    """Give demo readings a reading time relative to now."""
+    now = now or utcnow()
+    for b in bins:
+        if b.get("source") == "demo" and "ageMinutes" in b:
+            age = b["ageMinutes"]
+            b["observedAt"] = None if age is None else iso(now - timedelta(minutes=age))
+    return bins
+
+
+def current_bins(bins):
+    """Bins as shown: demo ages applied, live sensor reading merged in."""
+    return with_live_readings(with_demo_ages(bins))
+
+
+def with_live_readings(bins):
+    """Fill the sensor bin's fill level and reading time from PostgreSQL.
+    If the database has no reading (or lacks the bins columns), the bin
+    keeps whatever it had, which shows as "No reading"."""
+    global _live_warning_logged
+    target = next((b for b in bins if b["id"] == REAL_BIN["id"]), None)
+    if target is None:
+        return bins
+    connection = None
+    try:
+        connection = get_db_connection()
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT b.capacity,
+                       (SELECT max(m.measured_at) FROM measurements m WHERE m.bin_id = b.bin_id)
+                           AT TIME ZONE current_setting('TimeZone')
+                  FROM bins b
+                 WHERE b.simulated_bin_id = %s
+                """,
+                (REAL_BIN["simulated_bin_id"],),
+            )
+            row = cursor.fetchone()
+        if row and row[1] is not None:
+            target["fill"] = row[0]
+            target["observedAt"] = iso(row[1])
+            # A reading newer than the confirmed collection ends "collected",
+            # as POST /api/readings does for other bins.
+            collected_at = parse_iso(target.get("collectedAt") or "")
+            if target.get("collection") == "collected" and collected_at and row[1] > collected_at:
+                target["collection"] = "none"
+                target["dispatchId"] = None
+    except Exception:
+        if not _live_warning_logged:
+            current_app.logger.warning("Live sensor bin reading unavailable", exc_info=True)
+            _live_warning_logged = True
+    finally:
+        if connection is not None:
+            connection.close()
+    return bins
 
 
 def mutate(fn):
@@ -177,6 +296,7 @@ def mutate(fn):
 def payload():
     with _lock:
         state = copy.deepcopy(_load())
+    current_bins(state["bins"])
     user = current_user()
     return {
         "mode": "demo",
@@ -187,6 +307,8 @@ def payload():
         "serverTime": iso(utcnow()),
         "csrfToken": user["csrf_token"],
         "user": public_user(user),
+        # Only collectors plan collections; residents see the dashboard read-only.
+        "canDispatch": user["role"] == "collector",
     }
 
 
@@ -225,6 +347,12 @@ def public_file(filename):
     return response
 
 
+def require_collector():
+    if current_user()["role"] != "collector":
+        return json_error(403, "Only collector accounts can dispatch crews or confirm collections.")
+    return None
+
+
 @bp.get("/api/bootstrap")
 @api_login_required
 def bootstrap():
@@ -234,7 +362,7 @@ def bootstrap():
 @bp.post("/api/dispatches")
 @api_login_required
 def create_dispatch():
-    failure = require_csrf()
+    failure = require_csrf() or require_collector()
     if failure:
         return failure
     data = _small_json()
@@ -246,8 +374,9 @@ def create_dispatch():
             raise BadRequest("Choose one or more distinct bins.")
         if data.get("crew") not in CREWS:
             raise BadRequest("Choose a demo crew.")
+        live = {b["id"]: b for b in current_bins(copy.deepcopy(draft["bins"]))}
         chosen = [next((b for b in draft["bins"] if b["id"] == i), None) for i in bin_ids]
-        if any(b is None or status_of(b) != "ready" for b in chosen):
+        if any(b is None or status_of(live[b["id"]]) != "ready" for b in chosen):
             raise BadRequest("Only fresh, unassigned bins at or above 80% can be dispatched. Refresh the queue.")
         dispatch = {"id": "DSP-" + uuid.uuid4().hex[:8].upper(), "binIds": bin_ids,
                     "crew": data["crew"], "status": "assigned", "createdAt": iso(utcnow())}
@@ -263,7 +392,7 @@ def create_dispatch():
 @bp.post("/api/dispatches/<dispatch_id>/complete")
 @api_login_required
 def complete_dispatch(dispatch_id):
-    failure = require_csrf()
+    failure = require_csrf() or require_collector()
     if failure:
         return failure
     if not re.fullmatch(r"[A-Z0-9-]+", dispatch_id):

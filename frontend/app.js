@@ -4,6 +4,9 @@ import {requestData} from './api-client.js';
 const $=s=>document.querySelector(s);
 const labels={ready:'Pickup ready',monitoring:'Monitoring',stale:'Stale reading',missing:'No reading',assigned:'In collection',collected:'Collected'};
 const state={data:null,selected:new Set(),view:'overview',query:'',filter:'all',busy:false,online:false};
+// Planning collections is for collector accounts; the server enforces this too.
+const canAct=()=>state.online&&state.data?.canDispatch===true;
+const collectorOnly='Only collector accounts can plan collections.';
 const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const relative=iso=>{if(!iso)return 'No reading yet';const m=Math.max(0,Math.floor((Date.now()-Date.parse(iso))/60000));return m<1?'Just now':m<60?`${m} min ago`:m<1440?`${Math.floor(m/60)} hr ago`:`${Math.floor(m/1440)} day${m>=2880?'s':''} ago`;};
 const absolute=iso=>iso?new Date(iso).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}):'Never received';
@@ -42,10 +45,10 @@ function renderViewPanel() {
     const ready = state.data.bins.filter(bin => bin.status === 'ready');
     panel.innerHTML = `
       <h2 id="view-panel-heading">Plan a collection</h2>
-      <p>${ready.length} bin${ready.length === 1 ? '' : 's'} ready for pickup. Select individual bins below or review all eligible bins together. Open a dispatch to review its crew and collection progress.</p>
+      <p>${ready.length} bin${ready.length === 1 ? '' : 's'} ready for pickup. ${state.data.canDispatch ? 'Select individual bins below or review all eligible bins together. Open a dispatch to review its crew and collection progress.' : collectorOnly + ' You can follow bins and dispatches here.'}</p>
       <div class="view-actions">
-        <button class="button primary" data-select-ready ${!ready.length || !state.online ? 'disabled' : ''}>Review pickup-ready bins</button>
-        <button class="button secondary" data-review-selection ${!state.selected.size || !state.online ? 'disabled' : ''}>Review selection (${state.selected.size})</button>
+        <button class="button primary" data-select-ready ${!ready.length || !canAct() ? 'disabled' : ''}>Review pickup-ready bins</button>
+        <button class="button secondary" data-review-selection ${!state.selected.size || !canAct() ? 'disabled' : ''}>Review selection (${state.selected.size})</button>
         <button class="button secondary" data-view="directory" data-filter="assigned">View bins in collection</button>
       </div>`;
     return;
@@ -63,7 +66,7 @@ function renderViewPanel() {
 }
 
 function selectReadyBins() {
-  if (!state.data || !state.online) return;
+  if (!state.data || !canAct()) return;
   render();
   state.data.bins.filter(bin => bin.status === 'ready').forEach(bin => state.selected.add(bin.id));
   render();
@@ -84,12 +87,12 @@ function showDispatch(id) {
     <ul class="dialog-bin-list">${bins.map(bin => `<li><button class="bin-name" data-dispatch-bin="${bin.id}">${esc(bin.location)}</button><small>${bin.id} · ${bin.fill === null ? 'No reading' : bin.fill + '% last known fill'}</small></li>`).join('')}</ul>
     ${dispatch.status === 'assigned' ? `
       <p class="dispatch-review-note">Confirm collection after the crew has emptied these ${bins.length === 1 ? 'bin' : 'bins'}. The last sensor value stays visible until a newer reading arrives.</p>
-      <button class="button primary wide completion-action" data-confirm-complete="${esc(id)}" ${!state.online ? 'disabled' : ''}>Confirm demo collection</button>` : '<p class="dispatch-review-note">Collection has been recorded for these bins.</p>'}`;
+      ${state.data.canDispatch ? `<button class="button primary wide completion-action" data-confirm-complete="${esc(id)}" ${!canAct() ? 'disabled' : ''}>Confirm demo collection</button>` : `<p class="dispatch-review-note">${collectorOnly}</p>`}` : '<p class="dispatch-review-note">Collection has been recorded for these bins.</p>'}`;
   $('#dispatch-detail-dialog').showModal();
 }
 
 async function completeDispatch(button) {
-  if (!state.online || button.disabled) return;
+  if (!canAct() || button.disabled) return;
   button.disabled = true;
   $('#completion-error').textContent = '';
   try {
@@ -112,35 +115,35 @@ function filteredBins(){return state.data.bins.filter(b=>{
 });}
 function render(){if(!state.data)return;for(const b of state.data.bins)b.status=currentStatus(b);for(const id of state.selected)if(!state.data.bins.some(b=>b.id===id&&b.status==='ready'))state.selected.delete(id);
   const bins=state.data.bins,ready=bins.filter(b=>b.status==='ready').sort((a,b)=>b.fill-a.fill),attention=bins.filter(b=>['stale','missing'].includes(b.status));
-  const metrics=[[bins.length,'Bins in pilot','Strijp · Eindhoven','▦'],[ready.length,'Ready for pickup','At or above 80% full','↗'],[attention.length,'Need attention',`${bins.filter(b=>b.status==='stale').length} stale · ${bins.filter(b=>b.status==='missing').length} no reading`,'⌁'],[bins.filter(b=>b.collection==='assigned').length,'In collection','Demo crew assignment','→']];
+  const metrics=[[bins.length,'Bins in pilot','Rachelsmolen · Eindhoven','▦'],[ready.length,'Ready for pickup','At or above 80% full','↗'],[attention.length,'Need attention',`${bins.filter(b=>b.status==='stale').length} stale · ${bins.filter(b=>b.status==='missing').length} no reading`,'⌁'],[bins.filter(b=>b.collection==='assigned').length,'In collection','Demo crew assignment','→']];
   const metricViews = [['directory', 'all'], ['queue', 'all'], ['health', 'all'], ['directory', 'assigned']];
   $('#metrics').innerHTML=metrics.map(([value,label,caption,icon], index)=>`<button class="metric metric-button" data-view="${metricViews[index][0]}" data-filter="${metricViews[index][1]}" aria-label="${label}: ${value}. Open ${label.toLowerCase()}."><span class="metric-label">${label}</span><span class="metric-value" style="display:block">${value}<span aria-hidden="true">${icon}</span></span><span class="metric-caption">${caption}</span></button>`).join('');
   renderMap(bins,showDetail);$('#queue-count').textContent=ready.length;
   $('#pickup-list').innerHTML=ready.slice(0,3).map(b=>`<button class="pickup-item" data-detail="${b.id}"><span><strong>${esc(b.location)}</strong><small>${b.id} · ${relative(b.observedAt)}</small></span><b>${b.fill}%</b></button>`).join('')||'<p class="empty">No pickup-ready bins.<br>Fresh readings above 80% appear here.</p>';
-  $('#select-ready').disabled=!ready.length||!state.online;
-  const visible=filteredBins();$('#bin-rows').innerHTML=visible.map(b=>`<tr><td class="check-cell"><input type="checkbox" aria-label="Select ${b.id} for dispatch" data-select="${b.id}" ${state.selected.has(b.id)?'checked':''} ${b.status!=='ready'?'disabled':''} title="${b.status==='ready'?'Select for demo dispatch':'Only fresh, pickup-ready bins can be selected'}"></td><td><button class="bin-name" data-detail="${b.id}">${esc(b.location)}</button><span class="bin-id">${b.id} · ${esc(b.wasteType)}</span></td><td class="fill-cell"><div class="fill-top"><strong>${b.fill===null?'—':b.fill+'%'}</strong></div><div class="fill-track ${b.status}" aria-hidden="true"><span style="width:${b.fill||0}%"></span></div></td><td class="reading" title="${esc(absolute(b.observedAt))}">${relative(b.observedAt)}<small>${b.status==='stale'?'Last known value · not current':b.status==='collected'?'Pre-collection reading':b.source==='demo'?'Demo sensor reading':'Sensor test reading'}</small></td><td>${badge(b)}</td><td><button class="details-link" data-detail="${b.id}" aria-label="View ${b.id} details">↗</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No bins match this view. Try another search or status.</td></tr>';
+  $('#select-ready').disabled=!ready.length||!canAct();$('#select-ready-caption').textContent=state.data.canDispatch?'Creates a local demo dispatch. No crew is notified.':collectorOnly;
+  const visible=filteredBins();$('#bin-rows').innerHTML=visible.map(b=>`<tr><td class="check-cell"><input type="checkbox" aria-label="Select ${b.id} for dispatch" data-select="${b.id}" ${state.selected.has(b.id)?'checked':''} ${b.status!=='ready'||!canAct()?'disabled':''} title="${!state.data.canDispatch?collectorOnly:b.status==='ready'?'Select for demo dispatch':'Only fresh, pickup-ready bins can be selected'}"></td><td><button class="bin-name" data-detail="${b.id}">${esc(b.location)}</button><span class="bin-id">${b.id} · ${esc(b.wasteType)}</span></td><td class="fill-cell"><div class="fill-top"><strong>${b.fill===null?'—':b.fill+'%'}</strong></div><div class="fill-track ${b.status}" aria-hidden="true"><span style="width:${b.fill||0}%"></span></div></td><td class="reading" title="${esc(absolute(b.observedAt))}">${relative(b.observedAt)}<small>${b.status==='stale'?'Last known value · not current':b.status==='collected'?'Pre-collection reading':b.source==='demo'?'Demo sensor reading':b.source==='sensor'?'Live sensor reading':'Sensor test reading'}</small></td><td>${badge(b)}</td><td><button class="details-link" data-detail="${b.id}" aria-label="View ${b.id} details">↗</button></td></tr>`).join('')||'<tr><td colspan="6" class="empty">No bins match this view. Try another search or status.</td></tr>';
   $('#result-count').textContent=`Showing ${visible.length} of ${bins.length} bins`;
   $('#overview-grid').hidden=state.view!=='overview';$('#dispatch-section').hidden=!['overview','queue'].includes(state.view);
   $('#directory-heading').textContent=state.view==='queue'?'Pickup-ready bins':state.view==='health'?'Readings needing attention':'Bin directory';
   $('#directory-eyebrow').textContent=state.view==='health'?'Inspect before dispatching':'Your neighborhood · demo inventory';
-  $('#dispatch-list').innerHTML=[...state.data.dispatches].reverse().map(d=>`<div class="dispatch-row"><div class="dispatch-info"><strong>${esc(d.crew)} · ${d.binIds.length} bin${d.binIds.length===1?'':'s'}</strong><small>${esc(d.id)} · ${esc(d.binIds.join(', '))}</small><small>${d.status==='completed'?'Completed':'Assigned'} ${esc(absolute(d.completedAt||d.createdAt))}</small></div><span class="badge ${d.status==='assigned'?'assigned':'collected'}">${d.status==='assigned'?'In collection':'Completed'}</span><button class="button secondary" data-dispatch="${esc(d.id)}">View dispatch</button>${d.status==='assigned'?`<button class="button secondary" data-complete="${esc(d.id)}">Mark demo collected</button>`:''}</div>`).join('')||'<p class="empty">No demo dispatches yet.</p>';
+  $('#dispatch-list').innerHTML=[...state.data.dispatches].reverse().map(d=>`<div class="dispatch-row"><div class="dispatch-info"><strong>${esc(d.crew)} · ${d.binIds.length} bin${d.binIds.length===1?'':'s'}</strong><small>${esc(d.id)} · ${esc(d.binIds.join(', '))}</small><small>${d.status==='completed'?'Completed':'Assigned'} ${esc(absolute(d.completedAt||d.createdAt))}</small></div><span class="badge ${d.status==='assigned'?'assigned':'collected'}">${d.status==='assigned'?'In collection':'Completed'}</span><button class="button secondary" data-dispatch="${esc(d.id)}">View dispatch</button>${d.status==='assigned'&&state.data.canDispatch?`<button class="button secondary" data-complete="${esc(d.id)}">Mark demo collected</button>`:''}</div>`).join('')||'<p class="empty">No demo dispatches yet.</p>';
   renderViewPanel();
   selectionBar();
 }
 function selectionBar(){
   $('#selected-count').textContent=state.selected.size;
-  $('#selection-bar').hidden=!state.selected.size||!state.online;
+  $('#selection-bar').hidden=!state.selected.size||!canAct();
   const review = document.querySelector('[data-review-selection]');
   if (review) {
     review.textContent = `Review selection (${state.selected.size})`;
-    review.disabled = !state.selected.size || !state.online;
+    review.disabled = !state.selected.size || !canAct();
   }
 }
-function showDetail(id){const b=state.data?.bins.find(b=>b.id===id);if(!b)return;b.status=currentStatus(b);$('#detail-content').innerHTML=`<p class="eyebrow">${b.id} · Demo bin</p><h2 id="detail-title">${esc(b.location)}</h2>${badge(b)}<dl class="detail-grid"><div><dt>Last known fill</dt><dd>${b.fill===null?'No reading':b.fill+'%'}</dd></div><div><dt>Waste stream</dt><dd>${esc(b.wasteType)}</dd></div><div><dt>Reading received</dt><dd>${esc(absolute(b.observedAt))}</dd></div><div><dt>Collection state</dt><dd>${esc(b.collection==='none'?'Unassigned':b.collection)}</dd></div><div><dt>Illustrative coordinates</dt><dd>${b.lat.toFixed(5)}, ${b.lng.toFixed(5)}</dd></div><div><dt>Source</dt><dd>${b.source==='demo'?'Demo fixture':'Sensor test'}</dd></div></dl><p class="detail-note">${b.status==='stale'?'This reading is older than 30 minutes. Check the sensor before dispatching.':b.status==='missing'?'No valid reading has arrived for this bin. Inspect the sensor and bin identity.':b.collection==='collected'?'Demo collection recorded. Fill level remains the last sensor value until a newer reading arrives.':'Locations and readings are illustrative. No physical bin or crew is connected.'}</p>${b.status==='ready'?`<div class="detail-actions"><button class="button primary wide" id="detail-select" ${!state.online?'disabled':''}>${state.selected.has(id)?'Remove from selection':'Select for demo dispatch'}</button></div>`:''}`;
+function showDetail(id){const b=state.data?.bins.find(b=>b.id===id);if(!b)return;b.status=currentStatus(b);$('#detail-content').innerHTML=`<p class="eyebrow">${b.id} · ${b.source==='sensor'?'Live sensor bin':'Demo bin'}</p><h2 id="detail-title">${esc(b.location)}</h2>${badge(b)}<dl class="detail-grid"><div><dt>Last known fill</dt><dd>${b.fill===null?'No reading':b.fill+'%'}</dd></div><div><dt>Waste stream</dt><dd>${esc(b.wasteType)}</dd></div><div><dt>Reading received</dt><dd>${esc(absolute(b.observedAt))}</dd></div><div><dt>Collection state</dt><dd>${esc(b.collection==='none'?'Unassigned':b.collection)}</dd></div><div><dt>${b.source==='sensor'?'Coordinates':'Illustrative coordinates'}</dt><dd>${b.lat.toFixed(5)}, ${b.lng.toFixed(5)}</dd></div><div><dt>Source</dt><dd>${b.source==='demo'?'Demo fixture':b.source==='sensor'?'Live sensor':'Sensor test'}</dd></div></dl><p class="detail-note">${b.status==='stale'?'This reading is older than 30 minutes. Check the sensor before dispatching.':b.status==='missing'?'No valid reading has arrived for this bin. Inspect the sensor and bin identity.':b.collection==='collected'?'Demo collection recorded. Fill level remains the last sensor value until a newer reading arrives.':b.source==='sensor'?'Live readings from the physical bin. Collection dispatches are still demo-only.':'Demo bin: location and reading are illustrative. No physical bin or crew is connected.'}</p>${b.status==='ready'&&state.data.canDispatch?`<div class="detail-actions"><button class="button primary wide" id="detail-select" ${!canAct()?'disabled':''}>${state.selected.has(id)?'Remove from selection':'Select for demo dispatch'}</button></div>`:''}`;
   const action=$('#detail-select');if(action)action.onclick=()=>{state.selected.has(id)?state.selected.delete(id):state.selected.add(id);$('#detail-dialog').close();render();};$('#detail-dialog').showModal();
 }
 function openDispatch(){
-  if(!state.data || !state.online)return;
+  if(!state.data || !canAct())return;
   render();
   if(!state.selected.size){toast('Choose a fresh, pickup-ready bin to create a dispatch.');return;}
   $('#dispatch-error').textContent='';

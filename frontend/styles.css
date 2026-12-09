@@ -28,3 +28,4 @@
 .error-mode .metrics{opacity:1}
 @media(max-width:640px){.view-actions .button{flex:1;white-space:normal}.dispatch-row .dispatch-info{flex-basis:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+.map-note a{color:inherit}

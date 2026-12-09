@@ -1,8 +1,10 @@
 from flask import Flask, jsonify, request
 from db import get_db_connection
 from psycopg2.extras import RealDictCursor
+import hmac
 import os
 import random
+from datetime import datetime
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 import auth
@@ -36,6 +38,37 @@ def security_headers(response):
     return response
 
 
+def require_ingest_key():
+    """Bin data from machines (simulator, sensor bin) must carry the shared
+    ingestion key: "Authorization: Bearer <BINWISE_INGEST_TOKEN>".
+    Returns an error response, or None when the key is valid."""
+    token = os.environ.get("BINWISE_INGEST_TOKEN")
+    if not token:
+        app.logger.error("BINWISE_INGEST_TOKEN is not set; bin ingestion is disabled")
+        return jsonify({
+            "success": False,
+            "message": "Bin ingestion is not configured on the server."
+        }), 503
+    supplied = request.headers.get("Authorization", "").encode()
+    if not hmac.compare_digest(supplied, ("Bearer " + token).encode()):
+        return jsonify({
+            "success": False,
+            "message": "Valid ingestion credentials required."
+        }), 401
+    return None
+
+
+def _collection_time(value):
+    """The simulator sends "" before a bin's first collection and
+    [hour, minute] afterwards; only a real ISO timestamp is stored."""
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
 # Health check (was "/", which is now the dashboard / login redirect).
 @app.route("/api/health")
 def test():
@@ -46,7 +79,16 @@ def test():
 @app.route("/api/bin_data/",methods = ["POST"])
 def upload_sim_data():
 
-    data = request.get_json()
+    denied = require_ingest_key()
+    if denied:
+        return denied
+
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({
+            "succes": False,
+            "message": "invalid request data"
+            }), 400
 
     for bin_id,bin_items in data.items():
 
@@ -86,87 +128,109 @@ def db_test():
             
 @app.route("/api/send",methods = ["POST"])
 def send_data():
+    denied = require_ingest_key()
+    if denied:
+        return denied
+
     connection = None
-    data = request.get_json()
+    data = request.get_json(silent=True)
     
     if not isinstance(data, dict):
         return jsonify({
             "succes": False,
             "message":"invalid request data"
             }), 400
-    else:
-        try:
+
+    # Simulated bin ids must be whole numbers and must not collide with the
+    # id reserved for the physical sensor bin.
+    for key in data:
+        if key == "date":
+            continue
+        if not key.isdigit():
+            return jsonify({
+                "succes": False,
+                "message": "invalid bin id %r" % key
+                }), 400
+        if int(key) == dashboard.REAL_BIN["simulated_bin_id"]:
+            return jsonify({
+                "succes": False,
+                "message": "bin id %s is reserved for the sensor bin" % key
+                }), 400
+
+    try:
+        
+        connection = get_db_connection()
+        with connection.cursor() as cursor:
             
-            connection = get_db_connection()
-            with connection.cursor() as cursor:
+            for key,value in data.items():
                 
-                for key,value in data.items():
-                    
-                    if key == "date":
-                        continue
-                    simulated_bin_id = int(key)
-                    # checks if bin_id is already generated
-                    cursor.execute(""" 
-                    SELECT bin_id
-                    FROM bins
-                    WHERE simulated_bin_id = %s
-                """, (simulated_bin_id,)
+                if key == "date":
+                    continue
+                simulated_bin_id = int(key)
+                # checks if bin_id is already generated
+                cursor.execute(""" 
+                SELECT bin_id
+                FROM bins
+                WHERE simulated_bin_id = %s
+            """, (simulated_bin_id,)
+                )
+                existing_bin = cursor.fetchone()
+
+                if existing_bin is None:
+
+                    cursor.execute("""
+                    INSERT INTO locations (location_name,latitude,longitude)
+                    VALUES (%s,%s,%s)
+                    RETURNING location_id
+                    """,(value["location"],value["x"],value["y"])
                     )
-                    existing_bin = cursor.fetchone()
-
-                    if existing_bin is None:
-
-                        cursor.execute("""
-                        INSERT INTO locations (location_name,latitude,longitude)
-                        VALUES (%s,%s,%s)
-                        RETURNING location_id
-                        """,(value["location"],value["x"],value["y"])
-                        )
-                        
-                        location_id = cursor.fetchone()[0]
-                        cursor.execute("""
-                        INSERT INTO bins (simulated_bin_id,location_id,capacity,status,working_status)
-                        VALUES (%s,%s,%s,%s,%s)
-                        RETURNING bin_id
-                        """,(simulated_bin_id,location_id,value["fill_level"],value["full"],value["status"])
-                        )
-                        
-                        database_bin_id = cursor.fetchone()[0]
+                    
+                    location_id = cursor.fetchone()[0]
+                    cursor.execute("""
+                    INSERT INTO bins (simulated_bin_id,location_id,capacity,status,working_status)
+                    VALUES (%s,%s,%s,%s,%s)
+                    RETURNING bin_id
+                    """,(simulated_bin_id,location_id,value["fill_level"],value["full"],bool(value["status"]))
+                    )
+                    
+                    database_bin_id = cursor.fetchone()[0]
+                    collected_at = _collection_time(value.get("last_collection_time"))
+                    if collected_at is not None:
                         cursor.execute("""
                         INSERT INTO collections (bin_id,collected_at,fill_before,fill_after)
                         VALUES (%s,%s,%s,%s)
-                        """,(database_bin_id,value["last_collection_time"],100,0)
+                        """,(database_bin_id,collected_at,100,0)
                         )
-                    else:
-                        database_bin_id = existing_bin[0]
-                        
-                        cursor.execute("""
-                        UPDATE bins
-                            SET capacity = %s,
-                                status = %s,
-                                working_status = %s
-                            WHERE bin_id = %s
-                        """, (
-                            value["fill_level"],
-                            value["full"],
-                            value["status"],
-                            database_bin_id
-                        ))
-                connection.commit()
-            return jsonify({"success": True}), 201
-        
-        except Exception:
-            app.logger.exception("Insert into bins failed")
-            if connection is not None:
-                connection.rollback()
-            return jsonify({
-                    "success": False,
-                    "message": "Database insert failed. Check the Flask terminal."
-                }), 500
-        finally:
-            if connection is not None:
-                connection.close()
-      
+                else:
+                    database_bin_id = existing_bin[0]
+                    
+                    cursor.execute("""
+                    UPDATE bins
+                        SET capacity = %s,
+                            status = %s,
+                            working_status = %s
+                        WHERE bin_id = %s
+                    """, (
+                        value["fill_level"],
+                        value["full"],
+                        bool(value["status"]),
+                        database_bin_id
+                    ))
+            connection.commit()
+        return jsonify({"success": True}), 201
+    
+    except Exception:
+        app.logger.exception("Insert into bins failed")
+        if connection is not None:
+            connection.rollback()
+        return jsonify({
+                "success": False,
+                "message": "Database insert failed. Check the Flask terminal."
+            }), 500
+    finally:
+        if connection is not None:
+            connection.close()
+  
 @app.route("/api/app/<int:id_>",methods=["GET"])
 @auth.api_login_required
 def get_app_data(id_):
@@ -243,6 +307,10 @@ def get_app_data(id_):
 @app.route("/api/real_bin", methods=["POST"])
 def real_bin_data_get():
 
+    denied = require_ingest_key()
+    if denied:
+        return denied
+
     connection = None
     data = request.get_json(silent=True)
 
@@ -277,12 +345,19 @@ def real_bin_data_get():
                 "message": "Fill level cannot exceed 100"
             }), 400
 
-        # Reserved ID
-        simulated_bin_id = 1
+        if fill_level < 0:
+            return jsonify({
+                "success": False,
+                "message": "Fill level cannot be negative"
+            }), 400
 
-        # Generate random coordinates
-        x = random.uniform(-50, 50)
-        y = random.uniform(-50, 50)
+        # Reserved ID
+        simulated_bin_id = dashboard.REAL_BIN["simulated_bin_id"]
+
+        # The bin's real position (Fontys R10, Rachelsmolen); see dashboard.REAL_BIN
+        location_name = dashboard.REAL_BIN["location"]
+        x = dashboard.REAL_BIN["lat"]
+        y = dashboard.REAL_BIN["lng"]
 
         # Determine fill status
         if fill_level <= 70:
@@ -313,7 +388,7 @@ def real_bin_data_get():
                     (location_name, latitude, longitude)
                     VALUES (%s, %s, %s)
                     RETURNING location_id
-                """, ("school", x, y))
+                """, (location_name, x, y))
 
                 location_id = cursor.fetchone()[0]
 
@@ -322,17 +397,27 @@ def real_bin_data_get():
                     INSERT INTO bins
                     (simulated_bin_id, location_id, capacity, status, working_status)
                     VALUES (%s, %s, %s, %s, %s)
+                    RETURNING bin_id
                 """, (
                     simulated_bin_id,
                     location_id,
                     fill_level,
                     bin_status,
-                    bin_data.get("status", True)
+                    bool(bin_data.get("status", True))
                 ))
+
+                database_bin_id = cursor.fetchone()[0]
 
             else:
 
                 database_bin_id = existing_bin[0]
+
+                # Keep the stored position in step with the configured one
+                cursor.execute("""
+                    UPDATE locations
+                    SET location_name = %s, latitude = %s, longitude = %s
+                    WHERE location_id = %s
+                """, (location_name, x, y, existing_bin[1]))
 
                 # Update existing bin
                 cursor.execute("""
@@ -344,9 +429,15 @@ def real_bin_data_get():
                 """, (
                     fill_level,
                     bin_status,
-                    bin_data.get("status", True),
+                    bool(bin_data.get("status", True)),
                     database_bin_id
                 ))
+
+            # Record when this reading arrived (shown on the dashboard)
+            cursor.execute("""
+                INSERT INTO measurements (bin_id, fill_level)
+                VALUES (%s, %s)
+            """, (database_bin_id, int(round(fill_level))))
 
         connection.commit()
 

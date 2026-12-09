@@ -1,6 +1,23 @@
+import os
 import random
 import time
+from pathlib import Path
+
 import requests
+
+# Server address and the shared ingestion key. Both can come from the
+# environment or from .env.local / .env next to this script.
+try:
+    from dotenv import load_dotenv
+    _here = Path(__file__).resolve().parent
+    load_dotenv(_here / ".env.local")
+    load_dotenv(_here / ".env")
+except ImportError:
+    pass
+SERVER_URL = os.environ.get("SIMULATOR_SERVER_URL", "http://10.61.1.89:5000").rstrip("/")
+INGEST_TOKEN = os.environ.get("BINWISE_INGEST_TOKEN", "")
+if not INGEST_TOKEN:
+    print("Warning: BINWISE_INGEST_TOKEN is not set; the server will reject the data.")
 
 
 update_interval = 29 #amout of second needed for next iteration
@@ -125,10 +142,14 @@ def loop():
         
         time.sleep(update_interval)
 
-        requests.post(
-            "http://10.61.1.89:5000/api/send",
-            json=bins
+        response = requests.post(
+            SERVER_URL + "/api/send",
+            json=bins,
+            headers={"Authorization": "Bearer " + INGEST_TOKEN},
+            timeout=10
         )
+        if not response.ok:
+            print("Server rejected the data:", response.status_code, response.text)
 
       
         
